@@ -14,13 +14,12 @@ import pytest
 from strands.agent.state import AgentState
 from strands.multiagent import AgentSpec
 from strands.sandbox.not_a_sandbox_local_environment import NotASandboxLocalEnvironment
-from strands_harness.defaults import DEFAULT_MODEL
 
 from conftest import FakeModel, text_response_events
 from model_seam import use_model
 from strandly.core.agent import build_agent
 from strandly.core.config import Config
-from strandly.core.constants import MODEL_TIERS, SUBAGENT_MAX_DEPTH
+from strandly.core.constants import DEFAULT_MODEL, MODEL_TIERS, SUBAGENT_MAX_DEPTH
 from strandly.core.context import RuntimeContext
 from strandly.tools.subagent import (
     PARENT_SESSION_TRACE_ATTRIBUTE,

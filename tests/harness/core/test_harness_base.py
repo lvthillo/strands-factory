@@ -52,35 +52,38 @@ async def test_model_instance_used_verbatim(fake_model, tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_default_model_runs_on_anthropics_bedrock_client(tmp_path, caplog):
+async def test_default_model_runs_nova_2_lite_on_converse(tmp_path, caplog):
     import logging
 
-    import anthropic
-    from strands.models.anthropic import AnthropicModel
-    from strands_harness.defaults import DEFAULT_MODEL
+    from strands.models import BedrockModel
+
+    from strandly.core.constants import DEFAULT_MODEL
 
     with caplog.at_level(logging.WARNING, logger="strands_harness"):
         agent = await build_agent(Config(values={}), RuntimeContext(cwd=str(tmp_path)))
-    assert isinstance(agent.model, AnthropicModel)
-    assert isinstance(agent.model.client, anthropic.AsyncAnthropicBedrock)
+    assert isinstance(agent.model, BedrockModel)
     config = agent.model.get_config()
     assert f"bedrock/{config['model_id']}" == DEFAULT_MODEL
     assert config["cache_config"].strategy == "auto"
-    assert config["params"]["output_config"] == {"effort": "medium"}
+    assert config["additional_request_fields"] == {
+        "reasoningConfig": {"type": "enabled", "maxReasoningEffort": "medium"}
+    }
     # The harness builds the model from the string, so it applies effort and caching itself.
     assert not [r for r in caplog.records if "not applied to" in r.getMessage()]
 
 
 @pytest.mark.asyncio
-async def test_non_claude_bedrock_model_string_stays_on_the_harness(tmp_path):
-    from strands.models import BedrockModel
+async def test_a_claude_model_string_takes_anthropics_bedrock_client(tmp_path):
+    import anthropic
+    from strands.models.anthropic import AnthropicModel
 
     agent = await build_agent(
-        Config(values={"STRANDLY_MODEL": "bedrock/us.amazon.nova-2-lite-v1:0"}),
+        Config(values={"STRANDLY_MODEL": "bedrock/global.anthropic.claude-opus-5-5"}),
         RuntimeContext(cwd=str(tmp_path)),
     )
-    assert isinstance(agent.model, BedrockModel)
-    assert agent.model.get_config()["model_id"] == "us.amazon.nova-2-lite-v1:0"
+    assert isinstance(agent.model, AnthropicModel)
+    assert isinstance(agent.model.client, anthropic.AsyncAnthropicBedrock)
+    assert agent.model.get_config()["model_id"] == "global.anthropic.claude-opus-5-5"
 
 
 @pytest.mark.asyncio

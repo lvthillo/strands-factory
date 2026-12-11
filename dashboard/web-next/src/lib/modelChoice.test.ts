@@ -22,6 +22,7 @@ vi.mock("../auth/dashboardToken", () => ({
   isDashboardAuthEnabled: () => false,
 }));
 
+const NOVA = "bedrock/global.amazon.nova-2-lite-v1:0";
 const OPUS = "bedrock/global.anthropic.claude-opus-5-5";
 const HAIKU = "bedrock/global.anthropic.claude-haiku-5-5";
 
@@ -77,9 +78,8 @@ describe("model selection store", () => {
   });
 
   it("suggests the repository's model strings and the harness effort levels", () => {
-    expect(MODEL_SUGGESTIONS).toContain(OPUS);
-    expect(MODEL_SUGGESTIONS).toContain(HAIKU);
-    expect(EFFORT_SUGGESTIONS).toEqual(["low", "medium", "high", "xhigh", "max", "auto"]);
+    expect(MODEL_SUGGESTIONS).toEqual([NOVA]);
+    expect(EFFORT_SUGGESTIONS).toEqual(["low", "medium", "high", "off", "auto"]);
   });
 });
 
@@ -143,7 +143,7 @@ describe("session runs", () => {
     const snap = await api.loadSession("s-model");
     expect(snap.runs?.map((r) => [r.model, r.effort])).toEqual([
       [HAIKU, "off"],
-      [OPUS, "medium"],
+      [NOVA, "medium"],
       ["openai/gpt-5", "auto"],
     ]);
     const err = await api.startChat("s-model", "x", { model: "nope/x" }).catch((e) => e);

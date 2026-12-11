@@ -256,7 +256,7 @@ export const MOCK_HISTORY: WorkProduct[] = [
 // --- Scheduled jobs --------------------------------------------------------------------------------
 
 /** The model the mock deployment runs when a chat names none (the harness default). */
-export const MOCK_DEFAULT_MODEL = "bedrock/global.anthropic.claude-opus-5-5";
+export const MOCK_DEFAULT_MODEL = "bedrock/global.amazon.nova-2-lite-v1:0";
 
 /** The model providers the harness model resolution knows (strands_harness.models). */
 export const MOCK_MODEL_PROVIDERS = ["anthropic", "bedrock", "bedrock-mantle", "google", "litellm", "ollama", "openai"];

@@ -9,11 +9,11 @@ import pytest
 import strands_harness.agent as harness_agent
 from strands.multiagent import AgentSpec
 from strands.sandbox.not_a_sandbox_local_environment import NotASandboxLocalEnvironment
-from strands_harness.defaults import DEFAULT_MODEL
 
 from conftest import FakeModel, text_response_events
 from strandly.core.agent import build_agent
 from strandly.core.config import Config
+from strandly.core.constants import DEFAULT_MODEL, MODEL_TIERS
 from strandly.core.context import RuntimeContext
 from strandly.core.events import HarnessEvent
 from strandly.serve.cache import agent_cache_key
@@ -167,4 +167,4 @@ async def test_the_agent_and_its_default_tier_subagent_run_the_chosen_model(monk
     builder = make_builder(Config(values={}), ctx, NotASandboxLocalEnvironment())
     builder(AgentSpec())
     builder(AgentSpec(model="fast"))
-    assert seen == [(FABLE, "xhigh"), (FABLE, "xhigh"), (HAIKU, "off")]
+    assert seen == [(FABLE, "xhigh"), (FABLE, "xhigh"), MODEL_TIERS["fast"]]

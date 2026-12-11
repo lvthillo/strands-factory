@@ -17,17 +17,14 @@ export interface ModelSelection {
 export const DEFAULT_SELECTION: ModelSelection = { model: "", effort: "" };
 
 /**
- * Model strings the harness already runs: its default model and the subagent tiers' models
- * (harness core/constants.py `MODEL_TIERS`). Hints only; any harness model string may be typed.
+ * Model strings the harness already runs: its default model, which the subagent tiers also run
+ * (harness core/constants.py `DEFAULT_MODEL`, `MODEL_TIERS`). Hints only; any harness model string
+ * may be typed.
  */
-export const MODEL_SUGGESTIONS = [
-  "bedrock/global.anthropic.claude-opus-5-5",
-  "bedrock/global.anthropic.claude-fable-5-2",
-  "bedrock/global.anthropic.claude-haiku-5-5",
-];
+export const MODEL_SUGGESTIONS = ["bedrock/global.amazon.nova-2-lite-v1:0"];
 
-/** Harness effort levels to suggest; empty runs the model's default effort. */
-export const EFFORT_SUGGESTIONS = ["low", "medium", "high", "xhigh", "max", "auto"];
+/** The suggested model's effort levels; empty runs the model's default effort. */
+export const EFFORT_SUGGESTIONS = ["low", "medium", "high", "off", "auto"];
 
 /** The saved selection, or the default when nothing (or nothing readable) is saved. */
 export function loadModelSelection(): ModelSelection {

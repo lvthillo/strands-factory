@@ -443,11 +443,11 @@ class Config:
 
     @property
     def model(self) -> str:
-        """The top agent's model string (``STRANDLY_MODEL``, else the harness default model)."""
+        """The top agent's model string (``STRANDLY_MODEL``, else ``constants.DEFAULT_MODEL``)."""
         raw = self.get(MODEL)
         if raw and raw.strip():
             return raw.strip()
-        from strands_harness.defaults import DEFAULT_MODEL
+        from strandly.core.constants import DEFAULT_MODEL
 
         return DEFAULT_MODEL
 

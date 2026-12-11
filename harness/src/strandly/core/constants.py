@@ -8,21 +8,22 @@ from __future__ import annotations
 
 # --- model: harness model strings ("provider/name"); the harness and the SDK's model info supply
 # thinking, caching, output and context limits ---
-#: The top agent runs the harness default model (``strands_harness.defaults.DEFAULT_MODEL``,
-#: Claude Opus 5.5 on Anthropic's Bedrock client) unless STRANDLY_MODEL names another
-#: (config.model), at this effort unless STRANDLY_EFFORT names another (config.effort).
+#: Every model call runs on Amazon Nova 2 Lite (Converse, global cross-region inference profile).
+NOVA_2_LITE = "bedrock/global.amazon.nova-2-lite-v1:0"
+#: The top agent runs this model unless STRANDLY_MODEL names another (config.model), at this
+#: effort unless STRANDLY_EFFORT names another (config.effort). Nova 2 takes low, medium and high.
+DEFAULT_MODEL = NOVA_2_LITE
 EFFORT_DEFAULT = "medium"
 #: Subagent tiers (the ``subagent`` tool's ``model`` argument; skills name them): a model string
-#: and effort, or ``None`` for both to inherit the top agent's. Fable models need the account's
-#: Bedrock retention setting to be ``provider_data_share``.
+#: and effort, or ``None`` for both to inherit the top agent's.
 MODEL_TIER_DEFAULT = "default"
 MODEL_TIERS: dict[str, tuple[str | None, str | None]] = {
     "default": (None, None),
-    "fast": ("bedrock/global.anthropic.claude-haiku-5-5", "off"),
-    "advanced": ("bedrock/global.anthropic.claude-fable-5-2", "max"),
+    "fast": (NOVA_2_LITE, "off"),
+    "advanced": (NOVA_2_LITE, "high"),
 }
-#: The web_fetch summarizer (the harness default for Bedrock is an older Haiku).
-WEB_FETCH_MODEL = "bedrock/global.anthropic.claude-haiku-5-5"
+#: The web_fetch summarizer (the harness default for Bedrock Nova is Nova 1 Lite).
+WEB_FETCH_MODEL = NOVA_2_LITE
 #: A chat's ``model`` / ``effort`` payload keys and length limits. The harness model resolution is
 #: the only judge of a choice; these limits only keep oversize text out of logs and the ledger.
 CHAT_MODEL_KEY = "model"

@@ -27,6 +27,7 @@ from strandly.core.constants import (
     CONTEXT_TRUNCATE_THRESHOLD_TOKENS,
     CONTEXT_USER_TEXT_PREVIEW_TOKENS,
     CONTEXT_USER_TEXT_THRESHOLD_TOKENS,
+    DEFAULT_MODEL,
     SKILLS_TOOL_NAME,
     SUBAGENT_MAX_DEPTH,
     WEB_FETCH_MODEL,
@@ -78,10 +79,9 @@ def check_model(model: str, effort: str) -> None:
         TypeError: A malformed model argument.
         ImportError: A provider whose client package is not installed.
     """
-    from strands_harness import defaults as harness_defaults
     from strands_harness.models import resolve_model
 
-    resolve_model(model, harness_defaults.DEFAULT_MODEL, cast("Effort", effort))
+    resolve_model(model, DEFAULT_MODEL, cast("Effort", effort))
 
 
 def assemble_agent(

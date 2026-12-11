@@ -1,4 +1,4 @@
-"""The default model end to end over a stubbed Bedrock InvokeModel stream (no AWS, no network).
+"""Bedrock Claude end to end over a stubbed Bedrock InvokeModel stream (no AWS, no network).
 
 The real Strandly agent, built on the harness's ``AnthropicModel`` + ``AsyncAnthropicBedrock``, sends
 its requests to an ``httpx2.MockTransport`` that answers in Bedrock's binary event-stream framing.
@@ -38,7 +38,13 @@ _CALLER = "CALLER_MARKER"
 _GITHUB = "GH_MARKER"
 _MEMORY = "MEM_MARKER"
 _ASK = "Look at https://github.com/o/r/issues/1 and plan"
-_CONFIG = Config(values={"AGENTCORE_MEMORY_ID": MEMORY_ID, "AWS_REGION": "us-west-2"})
+_CONFIG = Config(
+    values={
+        "AGENTCORE_MEMORY_ID": MEMORY_ID,
+        "AWS_REGION": "us-west-2",
+        "STRANDLY_MODEL": "bedrock/global.anthropic.claude-opus-5-5",
+    }
+)
 _SLACK_ID = "U0OCTO"
 
 
@@ -198,7 +204,7 @@ def _texts(message: dict[str, Any]) -> str:
 
 
 @pytest.mark.asyncio
-async def test_a_turn_on_the_default_model(bedrock, tmp_path):
+async def test_a_turn_on_bedrock_claude(bedrock, tmp_path):
     agent = await core_agent.build_agent(_CONFIG, RuntimeContext(cwd=str(tmp_path)))
     assert isinstance(agent.model, AnthropicModel)
 
