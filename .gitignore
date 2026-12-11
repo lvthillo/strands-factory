@@ -29,3 +29,6 @@ infra/build/
 infra/cdk.context.json
 infra/cdk.*-outputs.json
 cli/strandly-mcp/src/strandly_mcp/_session_primitives.py
+
+# Local issue tracker (specs and tickets, see docs/agents/issue-tracker.md)
+.scratch/
