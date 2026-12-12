@@ -446,6 +446,8 @@ if ctx_bool("audit_enabled", True) and secret_arn and _asset_available:
         schedule_enabled=ctx_bool("schedule_enabled", True),
         alarm_email=alarm_email,
         poller_asset=_poller_asset,
+        # The Jira audit rides along once Jira is configured (its ingress secret is known).
+        jira=bool(ctx("jira_secret_arn")),
         env=env,
     )
 elif ctx_bool("audit_enabled", True) and not secret_arn:

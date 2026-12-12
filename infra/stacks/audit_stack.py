@@ -38,6 +38,7 @@ class AuditStack(Stack):
         schedule_enabled: bool = True,
         alarm_email: str | None = None,
         poller_asset: str | None = None,
+        jira: bool = False,
         **kwargs: object,
     ) -> None:
         super().__init__(scope, construct_id, **kwargs)
@@ -130,3 +131,61 @@ class AuditStack(Stack):
 
         CfnOutput(self, "AuditFunctionArn", value=audit.function_arn)
         CfnOutput(self, "AuditTopicArn", value=topic.topic_arn)
+
+        if jira and secret_arn:
+            self._jira_audit(
+                naming, topic, scheduler_role, secret_arn, asset_path, schedule_enabled
+            )
+
+    def _jira_audit(
+        self,
+        naming: Naming,
+        topic: sns.Topic,
+        scheduler_role: iam.Role,
+        secret_arn: str,
+        asset_path: Path,
+        schedule_enabled: bool,
+    ) -> None:
+        """The out-of-band Jira audit: what the bot account did outside the Managed projects, and
+        the Jira token's expiry. Findings go to the same topic; it reads the token from the config
+        secret and touches nothing else."""
+        log_group = logs.LogGroup(
+            self,
+            "JiraAuditLogGroup",
+            log_group_name=f"/aws/lambda/{naming.jira_audit_function}",
+            retention=logs.RetentionDays.ONE_MONTH,
+            removal_policy=RemovalPolicy.DESTROY,
+        )
+        fn = lambda_.Function(
+            self,
+            "JiraAuditFunction",
+            function_name=naming.jira_audit_function,
+            runtime=lambda_.Runtime.PYTHON_3_12,
+            architecture=lambda_.Architecture.ARM_64,
+            handler="strandly.ops.lambdas.jira_audit.handler.lambda_handler",
+            code=lambda_.Code.from_asset(str(asset_path)),
+            timeout=Duration.seconds(120),
+            memory_size=256,
+            environment={
+                "STRANDLY_SECRETS_ARN": secret_arn,
+                "STRANDLY_AUDIT_SNS_TOPIC_ARN": topic.topic_arn,
+            },
+            log_group=log_group,
+        )
+        topic.grant_publish(fn)
+        fn.add_to_role_policy(
+            iam.PolicyStatement(actions=["secretsmanager:GetSecretValue"], resources=[secret_arn])
+        )
+        fn.grant_invoke(scheduler_role)
+        scheduler.CfnSchedule(
+            self,
+            "JiraAuditSchedule",
+            name=naming.jira_audit_function,
+            state="ENABLED" if schedule_enabled else "DISABLED",
+            schedule_expression="rate(6 hours)",
+            flexible_time_window=scheduler.CfnSchedule.FlexibleTimeWindowProperty(mode="OFF"),
+            target=scheduler.CfnSchedule.TargetProperty(
+                arn=fn.function_arn, role_arn=scheduler_role.role_arn
+            ),
+        )
+        CfnOutput(self, "JiraAuditFunctionArn", value=fn.function_arn)
