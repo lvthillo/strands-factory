@@ -23,7 +23,9 @@ strandly-mcp login
 Two tools. `ask(prompt, session?, wait?)` talks to the agent; `session(id?)` lists its recent
 conversation threads or reads one. Pass a GitHub issue / PR / discussion **URL** as `session` to
 join the agent's thread for that item — the same thread the mention poller, GitHub Actions and the
-dashboard use. `wait=false` starts a long run and returns at once; `session(id)` reads its result.
+dashboard use. A Jira work item browse URL (`https://<site>/browse/PAY-123`) joins that work item's
+thread the same way when it is on the deployment's site, which comes from `STRANDLY_JIRA_HOST`.
+`wait=false` starts a long run and returns at once; `session(id)` reads its result.
 
 This package is deliberately thin (`mcp` + stdlib; `boto3` only via
 `strandly-mcp[aws]` for `serve --agentcore`). It never imports the agent runtime,

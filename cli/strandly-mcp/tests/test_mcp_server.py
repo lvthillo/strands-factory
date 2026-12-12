@@ -154,6 +154,34 @@ async def test_ask_rejects_a_non_item_github_url_before_launching():
     assert client.launches == []
 
 
+async def test_ask_joins_a_work_item_thread_by_url_on_the_configured_site(monkeypatch):
+    monkeypatch.setenv("STRANDLY_JIRA_HOST", "acme.atlassian.net")
+    client = _ScriptedClient({"status": "accepted", "taskId": "t-1"}, [{"status": "completed", "lastTurnResult": "ok"}])
+    srv = server.build_dashboard_proxy_server(client)
+    out = _text(await srv.call_tool("ask", {"prompt": "p", "session": "https://acme.atlassian.net/browse/PAY-123"}))
+    assert out == "ok" and client.launches[0]["session_id"] == "jira-acme-f73a0fea-pay-123"
+
+
+@pytest.mark.parametrize(
+    "site, url, message",
+    [
+        ("acme.atlassian.net", "https://other.atlassian.net/browse/PAY-1", "not on this deployment's Jira site"),
+        ("acme.atlassian.net", "https://acme.atlassian.net/issues/PAY-1", "/browse/<KEY>-<number>"),
+        (None, "https://acme.atlassian.net/browse/PAY-1", "no Jira site is configured"),
+    ],
+)
+async def test_ask_rejects_a_foreign_or_malformed_work_item_url_before_launching(monkeypatch, site, url, message):
+    if site:
+        monkeypatch.setenv("STRANDLY_JIRA_HOST", site)
+    else:
+        monkeypatch.delenv("STRANDLY_JIRA_HOST", raising=False)
+    client = _ScriptedClient({"status": "accepted", "taskId": "t-1"})
+    srv = server.build_dashboard_proxy_server(client)
+    out = _text(await srv.call_tool("ask", {"prompt": "p", "session": url}))
+    assert out.startswith("[error]") and message in out
+    assert client.launches == []
+
+
 async def test_ask_wait_false_launches_and_returns_the_handle():
     client = _ScriptedClient({"status": "accepted", "taskId": "t-9"})
     srv = server.build_dashboard_proxy_server(client)

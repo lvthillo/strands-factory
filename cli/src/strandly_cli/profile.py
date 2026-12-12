@@ -1,8 +1,9 @@
 """Client coordinates of one deployment: what a generated CLI bakes in.
 
-They come from the optional ``client`` section of a deployment profile file. Only that section
-and ``identity.display_name`` are read; deployment coordinates, secrets and CDK context are not
-client coordinates and never enter a generated CLI.
+They come from the optional ``client`` section of a deployment profile file. Only that section,
+``identity.display_name`` and ``identity.jira_host`` (the public Jira site, so work item URLs
+resolve) are read; deployment coordinates, secrets and CDK context are not client coordinates and
+never enter a generated CLI.
 """
 
 from __future__ import annotations
@@ -26,6 +27,7 @@ CLIENT_KEYS = frozenset(
         "region",
         "runtime_arn",
         "default_org",
+        "jira_host",
     }
 )
 _LOGIN_TRIPLE = ("api_url", "cognito_domain", "client_id")
@@ -34,6 +36,7 @@ _REGION = re.compile(r"[a-z]{2}(?:-[a-z]+)+-\d")
 _RUNTIME_ARN = re.compile(r"arn:aws[a-z-]*:bedrock-agentcore:([a-z0-9-]+):\d{12}:runtime/[A-Za-z0-9_-]+")
 _CLIENT_ID = re.compile(r"[A-Za-z0-9]{1,128}")
 _ORG = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})")
+_JIRA_HOST = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.(?:atlassian\.net|jira\.com)")
 
 
 class ProfileError(ValueError):
@@ -67,6 +70,7 @@ class ClientProfile:
     region: str | None = None
     runtime_arn: str | None = None
     default_org: str | None = None
+    jira_host: str | None = None
 
     def __post_init__(self) -> None:
         for key, value in asdict(self).items():
@@ -101,6 +105,10 @@ class ClientProfile:
                 raise ProfileError("client.region does not match the region in client.runtime_arn")
         if self.default_org is not None and not _ORG.fullmatch(self.default_org):
             raise ProfileError("client.default_org must be a GitHub organization name")
+        if self.jira_host is not None:
+            object.__setattr__(self, "jira_host", self.jira_host.lower())
+            if not _JIRA_HOST.fullmatch(self.jira_host):
+                raise ProfileError("client.jira_host must be a Jira Cloud site host such as acme.atlassian.net")
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> ClientProfile:
@@ -136,8 +144,10 @@ def load_client_profile(path: str | Path, *, command: str | None = None) -> Clie
     data = dict(client)
     if command:
         data["command"] = command
+    identity = raw.get("identity")
+    identity = identity if isinstance(identity, dict) else {}
     if "display_name" not in data:
-        identity = raw.get("identity")
-        named = identity.get("display_name") if isinstance(identity, dict) else None
-        data["display_name"] = named or data.get("command") or "Strandly"
+        data["display_name"] = identity.get("display_name") or data.get("command") or "Strandly"
+    if "jira_host" not in data and identity.get("jira_host"):
+        data["jira_host"] = identity["jira_host"]
     return ClientProfile.from_dict(data)

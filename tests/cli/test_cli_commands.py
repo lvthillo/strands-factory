@@ -23,7 +23,7 @@ ROOT = Path(__file__).resolve().parents[2]
 ARN = "arn:aws:bedrock-agentcore:us-west-2:111111111111:runtime/example_agent-AbC123"
 PROFILE = ClientProfile.from_dict(
     {"command": "strandly-example", "display_name": "Example agent", "portal_url": "https://portal.example.com",
-     "runtime_arn": ARN, "default_org": "example-org"}
+     "runtime_arn": ARN, "default_org": "example-org", "jira_host": "acme.atlassian.net"}
 )
 LOGIN = {"api_url": "https://api.example.com", "cognito_domain": "https://d.example.com", "client_id": "abc",
          "access_token": "SECRET-ACCESS", "refresh_token": "SECRET-REFRESH", "expires_at": time.time() + 600}
@@ -34,6 +34,7 @@ def _home(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.delenv(commands.MCP_LABEL_ENV, raising=False)
     monkeypatch.delenv(commands.MCP_REPOSITORIES_ENV, raising=False)
+    monkeypatch.delenv(commands.MCP_JIRA_HOST_ENV, raising=False)
     # Never read the developer's real `gh` token or call GitHub from a test.
     monkeypatch.setattr(mcp_identity, "github_token", lambda *a, **k: None)
     original_hint = mcp_auth.LOGIN_HINT
@@ -141,6 +142,33 @@ def test_mcp_serves_the_dashboard_proxy_with_this_cli_cache(monkeypatch):
 
     assert os.environ[commands.MCP_LABEL_ENV] == "Example agent"
     assert os.environ[commands.MCP_REPOSITORIES_ENV] == "example-org/*"
+    assert os.environ[commands.MCP_JIRA_HOST_ENV] == "acme.atlassian.net"
+
+
+def test_generated_mcp_resolves_work_item_urls_on_the_baked_site_like_the_ingress(monkeypatch):
+    import anyio
+
+    from strandly.core.session_ids import jira_session_id
+
+    logged_in()
+    launches = []
+
+    class Dashboard(FakeDashboard):
+        def launch(self, session_id, message, *, trigger_source=None):
+            launches.append(session_id)
+            return {"status": "accepted", "taskId": "t-1"}
+
+    monkeypatch.setattr(mcp_dashboard, "DashboardClient", Dashboard)
+    built = {}
+    real_build = mcp_server.build_dashboard_proxy_server
+    monkeypatch.setattr(
+        mcp_server, "build_dashboard_proxy_server",
+        lambda client: type("S", (), {"run": lambda self: built.update(srv=real_build(client))})(),
+    )
+    assert generated("mcp") == 0
+    url = "https://acme.atlassian.net/browse/PAY-123"
+    anyio.run(built["srv"].call_tool, "ask", {"prompt": "p", "session": url, "wait": False})
+    assert launches == [jira_session_id("acme.atlassian.net", "PAY-123")]
 
 
 def test_mcp_requires_a_login(capsys):

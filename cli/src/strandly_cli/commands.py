@@ -23,6 +23,7 @@ from strandly_cli.profile import ClientProfile, ProfileError, load_client_profil
 
 MCP_LABEL_ENV = "STRANDLY_MCP_DEPLOYMENT_LABEL"
 MCP_REPOSITORIES_ENV = "STRANDLY_MCP_REPOSITORIES"
+MCP_JIRA_HOST_ENV = "STRANDLY_JIRA_HOST"
 
 
 @dataclass(frozen=True)
@@ -307,6 +308,8 @@ def run_mcp(ctx: ClientContext, args: argparse.Namespace) -> int:
         os.environ.setdefault(MCP_LABEL_ENV, p.display_name)
         if p.default_org:
             os.environ.setdefault(MCP_REPOSITORIES_ENV, f"{p.default_org}/*")
+        if p.jira_host:
+            os.environ.setdefault(MCP_JIRA_HOST_ENV, p.jira_host)
     if args.agentcore:
         from strandly_mcp import agentcore
 

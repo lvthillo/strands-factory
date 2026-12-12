@@ -47,6 +47,8 @@ def test_direct_login_coordinates_go_together():
         ("region", "west", "region"),
         ("runtime_arn", "arn:aws:lambda:us-west-2:111111111111:function:x", "runtime ARN"),
         ("default_org", "not an org", "organization"),
+        ("jira_host", "https://acme.atlassian.net", "Jira Cloud site host"),
+        ("jira_host", "jira.example.com", "Jira Cloud site host"),
         ("display_name", "", "nonempty"),
     ],
 )
@@ -96,6 +98,18 @@ def test_profile_file_reads_only_the_client_section_and_display_name(tmp_path):
     assert profile.display_name == "Agent of Example"
     assert "secret" not in json.dumps(profile.to_dict())
     assert load_client_profile(path, command="strandly-renamed").command == "strandly-renamed"
+
+
+def test_jira_host_comes_from_the_client_section_else_the_identity(tmp_path):
+    assert ClientProfile.from_dict({**PORTAL, "jira_host": "Acme.Atlassian.Net"}).jira_host == "acme.atlassian.net"
+    path = tmp_path / "profile.json"
+    client = {"command": "strandly-example", "portal_url": "https://portal.example.com"}
+    path.write_text(json.dumps({"identity": {"jira_host": "acme.atlassian.net"}, "client": client}))
+    assert load_client_profile(path).jira_host == "acme.atlassian.net"
+    path.write_text(json.dumps({"identity": {"jira_host": "acme.atlassian.net"}, "client": {**client, "jira_host": "team.jira.com"}}))
+    assert load_client_profile(path).jira_host == "team.jira.com"
+    path.write_text(json.dumps({"identity": {}, "client": client}))
+    assert load_client_profile(path).jira_host is None
 
 
 def test_profile_without_client_section_is_an_error(tmp_path):
