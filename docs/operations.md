@@ -138,4 +138,6 @@ Set `alarm_email` to receive them by email; [Security model](security.md) lists 
 
 **A Slack DM gets no reaction.** Check that the Slack app's event URL points at the Slack stack, the signing secret matches, and the sender is in `allowed_users` or the people directory. Denials are logged by the Slack ingress Lambda.
 
-**A scheduled job did not run.** Open it in the portal. A job from a GitHub mention stays paused until confirmed; `once` jobs move to `completed` and recurring jobs to `expired`. A paused or deleted job never fires, even if its EventBridge schedule still exists; an hourly reconcile tick repairs drift between the two.
+**A Jira mention gets no reply.** Check, in order: the webhook's URL is the Jira stack's `EventsUrl` and its secret matches `webhook_secret`; the work item's project is in `managed_projects`; the comment mentions the agent's account (`jira_account_id`); the author is allowed and is not a customer or app account; and `STRANDLY_JIRA_TOKEN` is in the config secret. The Jira ingress Lambda logs each refusal. A run that crashed posts a short failure comment on the work item; a run that never started posts nothing. If the agent runtime refuses to start, `jira_account_id` doesn't match the token's account.
+
+**A scheduled job did not run.** Open it in the portal. A job from a GitHub or Jira mention stays paused until confirmed; `once` jobs move to `completed` and recurring jobs to `expired`. A paused or deleted job never fires, even if its EventBridge schedule still exists; an hourly reconcile tick repairs drift between the two.

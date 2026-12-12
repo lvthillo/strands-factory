@@ -40,7 +40,7 @@ Every surface follows the same path. Surfaces differ only in how the ingress aut
 
 *The ingress authorizes, the agent decides, the sandbox executes, and the result goes back to where the request came from.*
 
-1. The ingress authorizes the caller. The poller skips mentions outside the managed repositories, then checks the static allow-list, then the people directory, then org membership; any one grants access and every error denies. Slack checks its allow-list and the directory. The portal API checks the Cognito JWT.
+1. The ingress authorizes the caller. The poller skips mentions outside the managed repositories, then checks the static allow-list, then the people directory, then org membership; any one grants access and every error denies. Slack checks its allow-list and the directory. The Jira ingress checks the webhook signature, skips projects outside the managed projects, refuses customer and app accounts, then checks the allow-list, the directory (by Atlassian account id), then Jira group membership. The portal API checks the Cognito JWT.
 2. The ingress invokes the agent runtime with a session id derived from the source: one per GitHub item, one per Slack thread, the chosen session for portal and CLI, and the job's session mode for schedules. The session snapshot, context stash, Memory transcript, agent runtime session, and sandbox session all derive from that id; the sandbox session id is a digest of it.
 3. The agent loads the session snapshot, composes the prompt (global prompt, the capability blocks for the tools that registered, an optional role), and runs. Plugins add per-turn context, serve skills, and run a goal check that can send the agent back for another pass.
 4. Tool calls that touch files or run commands go to the sandbox. On first use in a session, the agent wakes the sandbox and pushes every skill folder into the workspace.
@@ -48,6 +48,8 @@ Every surface follows the same path. Surfaces differ only in how the ingress aut
 6. The run's start and end land in the run ledger. The portal and CLI read sessions from there.
 
 A GitHub item's session id is `gh-<owner>-<repo>-<h8>-<kind>-<number>`, lowercased, where `h8` is the first 8 hex characters of the SHA-256 of the lowercased `owner/repo`. The digest keeps repositories whose names hyphenate alike, such as `acme/labs-tool` and `acme-labs/tool`, in separate sessions. An item whose session predates `h8` starts a fresh session.
+
+A Jira work item's session id is `jira-<site>-<h8>-<key>-<number>`, lowercased, where `<site>` is the first label of the site's host and `h8` the first 8 hex characters of the SHA-256 of the host, so two sites never share a session. A Linked pull request keeps its own `gh-` session and reaches its work item through the key in its title and the link in its body.
 
 ## Where state lives
 
@@ -70,7 +72,8 @@ Strands Factory reduces privilege at each hop. It does not make prompt injection
 - **Where it may write** is the managed repositories list, enforced per call in `use_github`: a REST write by its path, a GraphQL write only through a listed mutation whose target resolves to a managed repository, and an unresolved target is refused. Every write is attributed to the bot account. A fork of a managed repository lands only in the bot account.
 - **What runs commands** is the sandbox, whose role has no secret, session, ledger, or memory permissions and no copy of the agent's GitHub token.
 - **What it can tell Slack** is limited to the thread that started the run.
-- **What happened** is checked by an independent audit job that asks GitHub what the bot's account did and alarms on writes outside the allowed owners.
+- **What it can do in Jira** is decided per call in `use_jira`. Every call goes to the deployment's own site through the Atlassian gateway. Every read and write first asks Jira which project the work item is in and is refused outside the managed projects, and the agent's JQL is wrapped in `project in (<managed>) AND (…)`. Only a fixed list of operations exists: comment, edit its own comments, labels, status, assignee, and create work items. A rolling 24-hour cap limits writes. The service account's project roles are the backstop: Jira itself refuses writes outside them.
+- **What happened** is checked by an independent audit job that asks GitHub what the bot's account did and alarms on writes outside the allowed owners. A second job asks Jira every 6 hours where the agent's account may write and alarms on any project outside the managed projects, and before the Jira token expires.
 
 Sandbox egress is open, because the job needs `git clone`, `pip`, and `npm`. If you need egress control, put a proxy or firewall on the sandbox's NAT route. [Security model](security.md) explains which grants are broad on purpose and what you own.
 
@@ -81,7 +84,7 @@ Paths are relative to this folder.
 | Path | Contents |
 |---|---|
 | `harness/src/strandly/core/` | Agent factory, config, prompt, event contract |
-| `harness/src/strandly/tools/` | `use_github`, `use_slack`, `schedule`, `subagent` |
+| `harness/src/strandly/tools/` | `use_github`, `use_slack`, `use_jira`, `schedule`, `subagent` |
 | `harness/src/strandly/plugins/` | Per-turn context, goal check, tool metrics |
 | `harness/src/strandly/memory/` | Session store, transcript, long-term memory, actor scopes |
 | `harness/src/strandly/sandbox/` | Sandbox selection, the runtime client, session TTL |

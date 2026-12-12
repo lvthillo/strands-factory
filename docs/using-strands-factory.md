@@ -1,6 +1,6 @@
 ---
 title: "Using Strands Factory"
-description: "Reach a deployment's agent from the portal, the CLI, ACP, MCP, Slack, or GitHub, schedule recurring work, and see who can do what on each surface."
+description: "Reach a deployment's agent from the portal, the CLI, ACP, MCP, Slack, GitHub, or Jira Cloud, schedule recurring work, and see who can do what on each surface."
 ---
 
 # Using Strands Factory
@@ -14,15 +14,15 @@ You ask in plain language. The agent picks a packaged skill when one fits the re
 | Skill | Use it to |
 |---|---|
 | `code-review` | Review a pull request with parallel specialist passes and post one deduplicated review |
-| `first-response`, `triage` | Reproduce a new issue, find duplicates, and route it |
+| `first-response`, `triage` | Reproduce a new issue or work item, find duplicates, and route it |
 | `bug-verify` | Reproduce a bug report and post one evidence-backed comment |
-| `implement` | Turn an issue into a pull request with tests and an independent review |
+| `implement` | Turn an issue or work item into a pull request with tests and an independent review |
 | `port` | Port a change between the Python and TypeScript SDKs |
 | `dependabot-review` | Check whether a dependency bump breaks the repository |
 | `integration-review` | Review an integrations catalog submission |
 | `release-notes` | Draft release notes with a validated example per feature |
 | `brief` | Summarize recent activity across your repositories |
-| `diagrams`, `e2e-test`, `test-simplify`, `github` | Draw diagrams, run end-to-end tests, simplify a test suite, and use GitHub |
+| `diagrams`, `e2e-test`, `test-simplify`, `github`, `jira` | Draw diagrams, run end-to-end tests, simplify a test suite, and use GitHub and Jira |
 
 Skills live in `harness/src/strandly/skills/`. The set is curated in code; an operator can add skill packs through the profile ([Deploy your own](deploy.md#extend-it)).
 
@@ -51,7 +51,7 @@ defines the full rules.
 
 ## Which surface should I use?
 
-Use the portal or the CLI for anything interactive. Use Slack for quick questions from your phone. Use a GitHub `@mention` when the work belongs to an issue or pull request, because the result lands there.
+Use the portal or the CLI for anything interactive. Use Slack for quick questions from your phone. Use a GitHub `@mention` when the work belongs to an issue or pull request, and a Jira `@mention` when it belongs to a Jira work item, because the result lands there.
 
 | Surface | How you reach it | Who can use it |
 |---|---|---|
@@ -63,6 +63,7 @@ Use the portal or the CLI for anything interactive. Use Slack for quick question
 | Slack | A direct message to the bot, or a tag in the home channel when it is on | Slack users on the allow-list or in the people directory |
 | GitHub | `@<handle>` in an issue, pull request, or comment | GitHub users on the allow-list, in the people directory, or in an allowed org |
 | GitHub Actions | The Strands Factory action in a workflow | Default-branch workflows in repositories the deployment allows |
+| Jira Cloud | `@<agent>` in a comment or new work item description in a managed project | Jira users on the allow-list, in the people directory, or in an allowed Jira group |
 
 Ingresses check authorization before the agent sees a request, so the agent itself cannot widen who gets in. See [Architecture](architecture.md#trust-boundaries).
 
@@ -136,7 +137,7 @@ Without a binding, runs use team memory, and schedules you create from portal or
 
 Both run as stdio subprocesses of your client and talk to the deployed agent over HTTPS with your login.
 
-**MCP** exposes `ask` and `session`. `ask` takes a prompt and an optional session. Omit the session for a private scratch thread, pass a session id to continue one, or pass a GitHub issue or pull request URL to join the agent's thread for that item (the same thread its `@mentions` use).
+**MCP** exposes `ask` and `session`. `ask` takes a prompt and an optional session. Omit the session for a private scratch thread, pass a session id to continue one, or pass a GitHub issue or pull request URL, or a Jira work item URL (`https://<site>/browse/PAY-123`), to join the agent's thread for that item (the same thread its `@mentions` use). A work item URL must be on the deployment's own Jira site: the client CLI takes it from the profile, and other MCP clients from `STRANDLY_JIRA_HOST`.
 
 **ACP** is remote task delegation, not a local coding agent. The agent works in its deployed workspace; your local files are not synced or mounted. There is no per-tool approval: a prompt can lead to remote actions within the deployment's policy. If your client requires per-tool approval or local read-only enforcement, do not use ACP mode.
 
@@ -170,6 +171,27 @@ Mention the agent's handle in an issue, pull request, or comment:
 A poller checks GitHub notifications every five minutes by default, so expect a short delay before the agent reacts. It answers mentions only in repositories in the deployment's `managed_repositories` list; it marks any other mention read and skips it. Each issue or pull request has one session, whichever surface touches it, so a later mention continues where the last one left off.
 
 The agent writes only to repositories in the deployment's `managed_repositories` list. Every GitHub mutation goes through a guarded tool that checks the target owner and attributes the write to the bot account, never to you.
+
+## Jira
+
+When the deployment is connected to Jira Cloud ([Connect Jira Cloud](deploy.md#connect-jira-cloud)), @mention the agent's Jira account on a work item in one of the deployment's managed projects:
+
+- in a new comment;
+- in the description of a new work item;
+- by editing a comment to add the mention. Editing a comment the agent is still working on replaces that request with the new text.
+
+The agent reads the work item, all its comments, and its linked work items, works in the right GitHub repository, and replies with one comment that mentions you. It posts no "working on it" comment, so expect the reply when it's done. If the run crashes, it posts a short failure comment instead, so try again. Every mention on the same work item continues one conversation. Jira runs use team memory, never your personal memory.
+
+- **Pull requests.** Code and pull requests stay on GitHub. A pull request the agent opens for a work item has a branch and title that start with the work item key (`PAY-123-fix-rounding`, `PAY-123: Fix rounding`) and links the work item, so GitHub for Atlassian shows it on the work item. Its first line credits you by GitHub login when your people-directory row has one. Work across several repositories gets one pull request per repository. An `@mention` of the agent on such a pull request brings in the work item automatically.
+- **Which repository.** Each managed project lists its repositories. With one, the agent uses it. With several, it picks from the work item's description, components, or a repository named or linked in it, and asks in its reply when it can't tell. It refuses a repository that isn't one of the deployment's.
+- **What it may change.** Labels (only ones the project already uses), status, and assignee on work items in managed projects. It can also create work items and sub-tasks there, and edit its own comments. It never deletes anything, edits anyone else's comment, changes other fields, or touches project or workflow settings. Every Jira write outside the managed projects is refused, and writes are capped per day ([Jira write cap](deploy.md#jira-write-cap)).
+- **Mentioning work items elsewhere.** A work item URL on the deployment's site, or a bare key such as `PAY-123` from a managed project, in any conversation (Slack, the portal, GitHub) gets that work item fetched for the agent. Keys from other projects are ignored.
+
+What Jira can't do compared with GitHub:
+
+- No reactions: Jira has no public API for them, so there is no 👀 when the agent starts.
+- No work items in the portal's Today, Pulls, and Issues views. Jira runs still appear in the portal's run history, sessions, and transcripts.
+- No instant triage of every new work item: the agent answers mentions only. Use a scheduled job ("every morning, triage new PAY work items") instead.
 
 ## GitHub Actions
 
@@ -254,7 +276,7 @@ On every surface, a recurring job repeats at most once an hour and expires at mo
 
 A recurring job saved under an older, shorter minimum interval keeps running on its schedule. Anyone can pause or delete it; a change or resume that keeps the faster schedule is refused, so set one that runs at most hourly first.
 
-A job created from a GitHub mention starts paused. A new mention from the same person confirms it, and until then only that person can change what it runs. Slack and portal requests skip that step because their identity is already verified. A GitHub Actions run can create or change jobs only when the operator opts its repository in ([`actions_schedule_repositories`](deploy.md#stack-switches)). A scheduled job never posts to a Slack DM. In Slack it posts only to the home channel when it is on: to the home-channel thread the request came from, or as a new notification. A job asked for from a DM reports to the home channel, and with the home channel off its result stays in the run's session, where the portal shows it. Its GitHub destination is the item where it was created or one in a repository of the deployment's allowed owners. The portal Schedules page and the schedules API can keep or clear a job's Slack destination but never set one; they can name a GitHub issue, PR or discussion. Each run checks its Slack destination again, and a run whose job stores any other Slack destination, such as a DM from an older job, posts nowhere.
+A job created from a GitHub or Jira mention starts paused. A new mention from the same person confirms it, and until then only that person can change what it runs. A job asked for from a Jira work item posts its results there as one comment. Slack and portal requests skip that step because their identity is already verified. A GitHub Actions run can create or change jobs only when the operator opts its repository in ([`actions_schedule_repositories`](deploy.md#stack-switches)). A scheduled job never posts to a Slack DM. In Slack it posts only to the home channel when it is on: to the home-channel thread the request came from, or as a new notification. A job asked for from a DM reports to the home channel, and with the home channel off its result stays in the run's session, where the portal shows it. Its GitHub destination is the item where it was created or one in a repository of the deployment's allowed owners. The portal Schedules page and the schedules API can keep or clear a job's Slack destination but never set one; they can name a GitHub issue, PR or discussion. Each run checks its Slack destination again, and a run whose job stores any other Slack destination, such as a DM from an older job, posts nowhere.
 
 The agent can schedule itself. A scheduled run acts as the team: it uses team memory, the agent's limits above, and its job's notify destination as its origin, so a follow-up job it creates reports to the same home-channel thread or GitHub item. A one-time job it creates must be at least 15 minutes away, it never runs a job now, and it never confirms a job waiting for a GitHub mention. Each run's prompt names its job, and the run can pause that job, for example when its goal is done. The revision history records each change a run made as coming from that job's run.
 

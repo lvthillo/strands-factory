@@ -69,6 +69,16 @@ Replace every value. To start from a file, copy [`infra/example-profile.json`](.
 - **References, not values.** `secret_references` holds references to secrets. Secret values never go in the profile.
 - **The config secret on a first deploy.** The Backend stack creates the config secret as `{name}/{environment}/config`, and Secrets Manager appends a random suffix to its ARN, so the ARN does not exist yet. Set `secret_references.config` to the name (`example-agent/dev/config` here) for round 1, then replace it with the full ARN that round 1 prints as `STRANDLY_SECRETS_ARN` (also the Backend stack's `SecretArn` output) and materialize a fresh workspace. IAM grants in later rounds need the full ARN.
 - **`context`** carries CDK context switches (see [Stack switches](#stack-switches)).
+- **Jira (optional).** To take work from Jira Cloud, add the site and the projects to `identity`; [Connect Jira Cloud](#connect-jira-cloud) explains each field. Every repository a project lists must also be in `managed_repositories`, or the profile fails to load. An empty `managed_projects` answers no Jira mentions and makes no Jira writes.
+
+  ```json
+  "jira_host": "example.atlassian.net",
+  "jira_cloud_id": "11111111-2222-3333-4444-555555555555",
+  "jira_account_id": "712020:00000000-0000-0000-0000-000000000000",
+  "managed_projects": {"PAY": ["example-org/example-repo"]},
+  "allowed_jira_accounts": [],
+  "allowed_jira_groups": ["payments-team"]
+  ```
 
 From the checkout, install the wheels into their own environment and materialize a workspace from the profile. The workspace's `infra/cdk.json` carries the profile's coordinates, which the CDK app requires:
 
@@ -191,6 +201,51 @@ A home channel ([how it behaves](using-strands-factory.md#home-channel)) needs a
 
 With the switch on, the Slack ingress may read and the alarm notifier may write only the run-ledger rows whose key starts with `slack-thread#`. Those rows link each notification thread to its details and originating session.
 
+### Connect Jira Cloud
+
+The agent can take work from Jira Cloud: someone @mentions the agent's Jira account on a work item in a managed project, and the agent answers on the work item and opens pull requests on GitHub. Code stays on GitHub. One deployment serves one team; give each team its own deployment, with its own Jira account and tokens. Jira Data Center and Server are not supported.
+
+1. **Create the agent's account.** In Atlassian Administration, under Directory > Service accounts, create a service account and give it Jira access. Service accounts don't take a paid seat. Copy its account id into the profile as `jira_account_id`. The agent checks this id against its token at startup and refuses to start if they differ.
+2. **Create its API token.** Create a scoped API token for the service account with the scopes `read:jira-work`, `write:jira-work`, and `read:jira-user`. A token lasts at most 365 days.
+3. **Grant project roles on the managed projects only.** Add the service account to a project role, on each managed project, that can browse, comment, edit, transition, assign, and create work items. Check that no permission scheme grants these to a group the service account is in, or to every signed-in user, in any other project. Jira's own permissions are the backstop to the agent's checks: Jira refuses a write the role doesn't allow. The [Jira audit](#jira-audit) alarms when the account can write anywhere else.
+4. **Fill in the profile.** Set `jira_host` (your site, such as `example.atlassian.net`) and `jira_cloud_id`, which `https://example.atlassian.net/_edge/tenant_info` returns. List each project key in `managed_projects`, with the repositories its work lands in, in order. With one repository the agent always uses it. With several, it chooses from the work item's description, components, and links, and asks when it can't tell.
+5. **Add the token to the config secret.**
+
+   | Key | Value |
+   |---|---|
+   | `STRANDLY_JIRA_TOKEN` | The service account's API token. Without it the agent has no Jira tool, and Jira mentions get no reply |
+   | `STRANDLY_JIRA_TOKEN_EXPIRES` | The token's expiry date, `YYYY-MM-DD`. The Jira audit alarms 30 days before it |
+   | `STRANDLY_JIRA_THROTTLE_LIMIT` | Optional. Jira writes allowed in a rolling 24 hours, default 50 |
+   | `STRANDLY_JIRA_THROTTLE_ENABLED` | Optional. `false` turns the write cap off |
+
+6. **Create the Jira secret and its stack.** Create a Secrets Manager secret with these keys, and pass its ARN as `-c jira_secret_arn=<arn>` in round 3. That creates the Jira stack (`Example-agent-Jira-dev`) and adds the Jira audit to the Audit stack.
+
+   | Key | Value |
+   |---|---|
+   | `webhook_secret` | A long random string. Jira signs every webhook delivery with it; unsigned or wrongly signed deliveries are dropped |
+   | `api_token` | A token with `read:jira-user`, used to check group membership and account types. It can be the same token. Without it, only the allow-list and the people directory grant access |
+   | `allowed_accounts` | Optional. Comma-separated Atlassian account ids allowed to invoke the agent, on top of the profile's `allowed_jira_accounts` |
+
+7. **Register the webhook.** In Jira, under Settings > System > WebHooks, create one webhook:
+   - URL: the Jira stack's `EventsUrl` output.
+   - Secret: the `webhook_secret` value.
+   - Events: Comment created, Comment updated, and Issue created.
+   - JQL filter: `project in (PAY, OPS)`, listing the managed projects. The ingress checks the project again on every delivery, so this filter only cuts traffic.
+
+The ingress caches the Jira secret for five minutes.
+
+#### Jira audit
+
+With `jira_secret_arn` set, the Audit stack runs a Jira check every 6 hours and publishes to the audit topic when:
+
+- the agent's Jira account can add comments, edit, transition, or create work items in a project outside `managed_projects`;
+- `STRANDLY_JIRA_TOKEN_EXPIRES` is within 30 days, past, or not a date;
+- the check itself fails.
+
+#### Jira write cap
+
+`use_jira` caps writes at 50 in a rolling 24 hours per deployment, counted in a DynamoDB table because Jira has no feed of what an account did. Each attempt is counted before it is sent, refused ones included, so concurrent runs can't overshoot the cap. When the table can't be read, writes are refused. Change the cap with `STRANDLY_JIRA_THROTTLE_LIMIT`, or turn it off with `STRANDLY_JIRA_THROTTLE_ENABLED=false`, in the config secret. The short failure comment a crashed run posts is not counted.
+
 ## Decide who can use it
 
 Four independent lists decide access. Keep each one short.
@@ -198,7 +253,8 @@ Four independent lists decide access. Keep each one short.
 | Who | Where you set it |
 |---|---|
 | Portal, CLI, ACP, and MCP users | Cognito users in the Dashboard stack's pool, each bound to a person in the people directory |
-| GitHub and Slack callers | The people directory, edited with `strands-factory people` |
+| GitHub, Slack, and Jira callers | The people directory, edited with `strands-factory people`. Jira callers can also be granted by account id (`allowed_jira_accounts`) or Jira group (`allowed_jira_groups`) in the profile |
+| Where the agent works in Jira | `identity.managed_projects` in the profile |
 | Where the agent writes | `identity.managed_repositories` in the profile |
 | GitHub Actions workflows | The `actions_*` keys in [Stack switches](#stack-switches) |
 
@@ -214,6 +270,14 @@ strands-factory people list
 ```
 
 `--cognito` looks the user up in the pool (`--user-pool-id`, `STRANDLY_COGNITO_USER_POOL_ID`, or the Dashboard stack's `CognitoUserPoolId` output) and stores its `sub`; `--cognito-sub` stores a `sub` directly. One Cognito user binds to at most one person. `people add` replaces the row but keeps its binding unless you pass `--cognito`, `--cognito-sub`, or `--unbind-cognito`. Deploy the Data stack, which adds the `by_cognito` index, before the Dashboard stack: until the index exists, the dashboard API finds no person and runs use team memory.
+
+To let someone invoke the agent from Jira, add `--atlassian` with their Atlassian account id, or with their email address, which the command looks up in Jira once (it needs `STRANDLY_JIRA_TOKEN`, `STRANDLY_JIRA_HOST`, and `STRANDLY_JIRA_CLOUD_ID` in its environment or the config secret). Only the account id is stored; the agent never matches people by name or email. When an email can't be found, for example because the person hides it, paste the account id instead. `people add` without `--atlassian` drops a stored account id, like the other identities.
+
+```bash
+strands-factory people add example-maintainer --github example-maintainer --atlassian maintainer@example.com
+```
+
+From Jira, access is granted by any one of the profile's `allowed_jira_accounts`, an enabled person with that Atlassian account, or membership of a group in `allowed_jira_groups`. Jira Service Management customers and app accounts are always refused, and any error during the checks denies.
 
 The ingresses cache lookups for five minutes, so edits apply within minutes and need no redeploy. The agent has no access to this table.
 
@@ -240,6 +304,7 @@ Set these in the profile's `context` or pass them with `-c key=value`.
 | `sandbox_bedrock_grants` | `true` | Lets sandbox code call Bedrock, for end-to-end tests of agents |
 | `slack_home_channel_enabled` | `false` | The Slack home channel: notifications, alarms, and tagged conversations in one channel. See [Configure integrations](#configure-integrations) |
 | `alarm_email` | unset | Subscribes an email address to alarms |
+| `jira_secret_arn` | unset | The Jira secret. Creates the Jira stack (the webhook endpoint) and the Jira audit. See [Connect Jira Cloud](#connect-jira-cloud) |
 | `actions_enabled` | `true` | Creates the GitHub Actions ingress (`/api/actions/invoke`) on the Dashboard API, once the runtime exists |
 | `actions_audience` | `strandly` | The OIDC audience the ingress accepts |
 | `actions_repositories` | empty (every caller denied) | Comma-separated `owner/repo` globs whose workflows may call the agent |

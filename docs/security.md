@@ -16,10 +16,13 @@ Anyone who can put text in front of the agent can try to make it use any token, 
 | AWS | Call Bedrock models and read AgentCore Identity tokens across its account | An injected instruction can use every grant the agent holds |
 | GitHub | Write to the managed repositories, as the bot account | A bad push or a misleading comment in your repositories does the most damage |
 | Slack | Answer DMs, and tags in the optional home channel, in the thread that started the run | Everything it reads is stored with the session, and everything it posts is visible to that conversation |
+| Jira Cloud | Read work items, comment, change labels, status, and assignee, and create work items, in the managed projects only, as its service account | Comments and changes on work items notify watchers and are hard to take back at scale |
 | Sandbox | Run every command the model writes, with open internet egress and, while `sandbox_bedrock_grants` is on, Bedrock access | Builds need `git`, `pip`, and `npm`; agent tests need a model |
 | Portal and CLI | Let any signed-in user read and post into every session and change every schedule | Signed-in users are not isolated from each other ([Portal and CLI users](#portal-and-cli-users)) |
 
 The sandbox runs in its own runtime, without the agent's GitHub token, config secret, memory, or session store ([Credentials and network](operations.md#credentials-and-network)). The Strands deployment keeps its sandbox Bedrock grants because it builds and tests agents; a deployment that only reviews code does not need them.
+
+One deployment serves one team. Managed repositories and managed projects apply to the whole deployment: inside it, any managed repository may receive the code for any managed project's work item. To keep two teams apart, give each its own deployment, with its own bot accounts, tokens, memory, and people directory.
 
 Cost monitoring catches only cost abuse. It does not catch a leaked GitHub token pushing code or private text posted to Slack. Branch protection and the Slack app's scopes bound those ([Deployer checklist](#deployer-checklist)).
 
@@ -79,6 +82,7 @@ Retention is set in code, not in the profile. Change `SESSION_RETENTION_DAYS`, `
 | Any website | Pages `web_fetch` requests, and anything sandbox code sends | Always, through the sandbox's NAT gateway |
 | GitHub | Comments, reviews, issues, pull requests, and commits in the managed repositories | With `STRANDLY_GITHUB_TOKEN` set, and `STRANDLY_SANDBOX_GIT_TOKEN` for pushes from the sandbox |
 | Slack | Replies in the thread that started the run, and home-channel posts | With the Slack stack deployed; the home channel only when it is on |
+| Jira Cloud | Comments, labels, status, assignee, and new work items in the managed projects | With `STRANDLY_JIRA_TOKEN` set |
 
 The default model is a Bedrock global inference profile, which can serve a request from any supported AWS Region. Pick a regional profile to keep inference in one geography ([Models](architecture.md#models)).
 
@@ -91,6 +95,7 @@ The default model is a Bedrock global inference profile, which can serve a reque
 | AWS audit | Separate IAM roles for the agent, the sandbox, and each Lambda, so CloudTrail shows which part acted | CloudTrail, with alerts on actions that matter to you |
 | GitHub | A write check on every call ([Trust boundaries](architecture.md#trust-boundaries)), a daily write cap ([Configure integrations](deploy.md#configure-integrations)), and bot attribution | The bot account, its token, branch protection, and token rotation |
 | Slack | A signature check on every request, an allow-list that admits nobody when empty, and replies scoped to the thread | The app's scopes, the allow-list, and token rotation |
+| Jira Cloud | A signature check on every webhook, a managed-project check on every read and write, a fixed list of allowed operations, a daily write cap, and an audit of the account's permissions and token expiry | The service account, its project roles, the token's scopes, and rotating the token before it expires |
 | Secrets | A config secret and a Slack secret, readable only by the agent and the Lambdas that need them | Creating, scoping, storing, and rotating every token you put in them |
 | Who may call | Ingresses that authorize every caller before the agent runs. The agent cannot change who is allowed | The people directory, the author and workflow lists, and the Cognito users |
 | Data | The retention defaults and the switches in [Where data leaves your account](#where-data-leaves-your-account) | Retention that fits your data, the model and inference profile, egress filtering, and which third parties may see your data |
@@ -113,18 +118,19 @@ The checklist below turns the right-hand column into steps.
 6. Require branch protection or rulesets on every repository the agent writes to. Every branch and tag the bot's tokens can reach needs a pull request and a human reviewer's approval, and the bot cannot approve, bypass the rules, or edit protected workflow files. This is the control that limits a bad push.
 7. Leave `STRANDLY_SANDBOX_GIT_TOKEN` unset unless the sandbox must push. If you set it, use a separate fine-grained token on selected repositories.
 8. Give the Slack app only the scopes it needs: create it from the checked-in manifest ([Configure integrations](deploy.md#configure-integrations)), and keep `allowed_users` short.
-9. Keep `managed_repositories`, the people directory, and the `actions_*` lists short. Set `actions_workflows` whenever you set `actions_repositories`.
-10. Remove from `managed_repositories` and the allow-lists any owner the deployment no longer controls, for example a renamed or deleted user account. Session ids are keyed on the repository name, so whoever takes the name next inherits its sessions.
-11. Keep `dev_callbacks` off in production ([Sign-in](#sign-in)).
-12. Decide on egress. The sandbox reaches the internet through one NAT gateway.
-13. Check the retention defaults in [What a deployment stores](#what-a-deployment-stores) against your data.
+9. Give the Jira service account a project role on the managed projects only, and its token only `read:jira-work`, `write:jira-work`, and `read:jira-user` ([Connect Jira Cloud](deploy.md#connect-jira-cloud)). Check that no permission scheme grants it access to other projects through a group or to every signed-in user, and keep `allowed_jira_accounts` and `allowed_jira_groups` short.
+10. Keep `managed_repositories`, the people directory, and the `actions_*` lists short. Set `actions_workflows` whenever you set `actions_repositories`.
+11. Remove from `managed_repositories` and the allow-lists any owner the deployment no longer controls, for example a renamed or deleted user account. Session ids are keyed on the repository name, so whoever takes the name next inherits its sessions.
+12. Keep `dev_callbacks` off in production ([Sign-in](#sign-in)).
+13. Decide on egress. The sandbox reaches the internet through one NAT gateway.
+14. Check the retention defaults in [What a deployment stores](#what-a-deployment-stores) against your data.
 
 ## Offboard a person
 
 When someone leaves or loses access:
 
 1. **Disable their directory row.** Run `strands-factory people add <id> --disabled ...` or `strands-factory people remove <id>`.
-2. **Revoke their other grants.** Remove them from the Slack secret's `allowed_users`, `STRANDLY_MENTION_ALLOWED_AUTHORS`, and the allowed GitHub orgs, and disable their Cognito user with `aws cognito-idp admin-disable-user`.
+2. **Revoke their other grants.** Remove them from the Slack secret's `allowed_users`, `STRANDLY_MENTION_ALLOWED_AUTHORS`, the allowed GitHub orgs, `allowed_jira_accounts`, the Jira secret's `allowed_accounts`, and the allowed Jira groups, and disable their Cognito user with `aws cognito-idp admin-disable-user`.
 3. **Review their jobs.** Scheduled jobs keep running after the person who created them leaves. On the portal's Schedules page, pause or delete the ones they created or changed that you no longer want.
 
 ## Shut it off
