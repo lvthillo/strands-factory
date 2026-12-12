@@ -45,6 +45,7 @@ from strandly.plugins.caller_context import CallerContext
 from strandly.plugins.environment import SandboxEnvironment
 from strandly.plugins.github_threads.plugin import GitHubContextInjector
 from strandly.plugins.goal import build_goal_loop
+from strandly.plugins.jira_context.plugin import JiraContextInjector
 from strandly.plugins.memory_recall import MemoryRecall
 from strandly.plugins.tool_metrics import ToolMetrics
 from strandly.sandbox.notices import SandboxNotices
@@ -167,6 +168,8 @@ def assemble_agent(
         ToolMetrics(),
         GitHubContextInjector(config.github, event=ctx.event),
     ]
+    if config.jira_enabled:
+        plugins.append(JiraContextInjector(config.jira, event=ctx.event))
     # The top agent owns convergence on a subagent's output, and a subagent returns only its final
     # text, so a goal loop inside a subagent would cost critic passes nobody sees.
     if spawn_depth == 0:

@@ -199,6 +199,10 @@ class MentionPollerSettings:
     # The owners (or ``owner/repo`` globs) the deployment manages, the same list ``use_github``
     # enforces; the poller dispatches only for mentions in these repositories. Empty manages none.
     managed_owners: tuple[str, ...] = ()
+    # The Jira site and Managed projects, so a mention on a Linked pull request can name its Work
+    # item in the dispatch prompt (the Jira context plugin then fetches it). No Jira grant.
+    jira_site: JiraSite | None = None
+    jira_projects: tuple[str, ...] = ()
 
     def is_authorized(self, author: str | None) -> bool:
         """True iff ``author`` is a known, non-empty login in the allow-list (case-insensitive).
@@ -627,6 +631,7 @@ class Config:
         # the STRANDS_ORGS default pair whenever the env value is unset/empty/whitespace-only (a
         # stray comma can't silently disable the gate). To run with NO org gating, construct
         # MentionPollerSettings(allowed_orgs=()) directly.
+        jira = self.jira
         raw_orgs = self.get(MENTION_ALLOWED_ORGS) or ""
         parsed_orgs = tuple(o.strip() for o in raw_orgs.split(",") if o.strip())
         orgs = parsed_orgs or STRANDS_ORGS
@@ -641,6 +646,8 @@ class Config:
             mention_log_table=self.get(MENTION_LOG_TABLE),
             people_table=self.get(PEOPLE_TABLE),
             managed_owners=self.github.allowed_owners,
+            jira_site=jira.site,
+            jira_projects=jira.project_keys,
         )
 
     # ---- run ledger --------------------------------------------------

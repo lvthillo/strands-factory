@@ -2326,3 +2326,24 @@ def test_selected_mention_preserves_its_immutable_author_id(location):
         handle="example-user", is_pull_request=True,
     )
     assert mention and mention.author == "renameable" and mention.author_id == "98765"
+
+
+def test_linked_pull_request_names_its_managed_work_item_only():
+    from strandly.ops.jira import JiraSite
+
+    site = JiraSite("example.atlassian.net", "11111111-2222-3333-4444-555555555555")
+    settings = _settings(jira_site=site, jira_projects=("PAY",))
+    url = "https://example.atlassian.net/browse/PAY-7"
+    assert mentions.linked_work_item({"title": "Fix", "body": f"Closes {url}."}, settings) == url
+    assert mentions.linked_work_item({"title": "pay-7: Fix rounding", "body": ""}, settings) == url
+    for content in (
+        {"title": "OPS-1: other project", "body": "https://example.atlassian.net/browse/OPS-1"},
+        {"title": "Fix", "body": "https://other.atlassian.net/browse/PAY-7"},
+        {"title": "Fix PAY-7 later", "body": "mentions PAY-7 in passing"},
+    ):
+        assert mentions.linked_work_item(content, settings) is None
+    assert mentions.linked_work_item({"title": "PAY-7: x"}, _settings()) is None
+    prompt = mentions.build_prompt(
+        mentions.Mention("a", "comment", "", "fix"), "o/r", True, 1, NOW, work_item_url=url
+    )
+    assert url in prompt

@@ -13,6 +13,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import re
 import time
 import urllib.error
 import urllib.request
@@ -25,6 +26,7 @@ from strandly.core.context import GITHUB_URL_KEY
 from strandly.core.session_ids import KIND_ISSUE, KIND_PR, canonical_session_id
 from strandly.ops import metrics, people
 from strandly.ops.github import open_github
+from strandly.ops.jira import normalize_issue_key, project_of
 from strandly.ops.lambdas import configure_logging
 from strandly.ops.lambdas.mention_poller import dedup, mention_log
 from strandly.ops.lambdas.mention_poller.audit import repo_allowed
@@ -491,6 +493,31 @@ def _html_url(repo: str, is_pull_request: bool, number: int | str) -> str:
     return f"https://github.com/{repo}/{kind}/{number}"
 
 
+# A Linked pull request's title starts with its work item key (``PAY-123: …``).
+_LINKED_TITLE_RE = re.compile(r"^\s*([A-Za-z][A-Za-z0-9_]{1,29}-[1-9][0-9]{0,9})\s*:")
+_URL_RE = re.compile(r"https://[^\s<>()\[\]'\"`]+")
+
+
+def linked_work_item(content: dict[str, Any], settings: MentionPollerSettings) -> str | None:
+    """The browse URL of the Work item a Linked pull request is for, or ``None``.
+
+    The first browse URL on the deployment's own Jira site in the PR body, else the key that opens
+    its title; either way only in a Managed project. The caller passes pull requests only.
+    """
+    site = settings.jira_site
+    if site is None or not settings.jira_projects:
+        return None
+    managed = set(settings.jira_projects)
+    body = str(content.get("body") or "")
+    candidates = [site.issue_key_from_url(u.rstrip(".,;:!?")) for u in _URL_RE.findall(body)]
+    title = _LINKED_TITLE_RE.match(str(content.get("title") or ""))
+    candidates.append(normalize_issue_key(title.group(1)) if title else None)
+    for key in candidates:
+        if key and project_of(key) in managed:
+            return site.browse_url(key)
+    return None
+
+
 def build_prompt(
     mention: Mention,
     repo: str,
@@ -498,6 +525,7 @@ def build_prompt(
     number: int | str,
     now: datetime,
     person: people.Person | None = None,
+    work_item_url: str | None = None,
 ) -> str:
     """The rich, anti-dedup dispatch prompt (mention text + parent URL, truncated).
 
@@ -516,6 +544,8 @@ def build_prompt(
     ]
     if person is not None:
         lines.append(f"Who @{mention.author} is: {person.introduction()}.")
+    if work_item_url:
+        lines.append(f"Linked Jira work item (the request this PR implements): {work_item_url}")
     lines.append("")
     if body:
         lines += [f"What @{mention.author} said:", body, ""]
@@ -754,7 +784,15 @@ def process_notification(
 
     # Steps 6–7: build + dispatch fire-and-forget (fail-closed).
     session_id = build_session_id(repo, is_pr, number)
-    prompt = build_prompt(mention, repo, is_pr, number, now, person=directory.introduces(person))
+    prompt = build_prompt(
+        mention,
+        repo,
+        is_pr,
+        number,
+        now,
+        person=directory.introduces(person),
+        work_item_url=linked_work_item(content, settings) if is_pr else None,
+    )
 
     # MEDIUM-4 (narrow the re-fire window): record the dispatch *intent* in the durable backstop
     # BEFORE invoking. If we then crash after a successful invoke but before mark_read, the next
