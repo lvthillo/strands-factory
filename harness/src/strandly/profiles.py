@@ -6,6 +6,7 @@ with no profile has no repository write or mention-invocation authority.
 """
 from __future__ import annotations
 
+import fnmatch
 import json
 import re
 from dataclasses import dataclass, field
@@ -57,6 +58,73 @@ class Identity:
     github_orgs: tuple[str, ...] = ()
     maintainers_org: str = ""
     maintainers_team_slug: str = ""
+    # Jira Cloud (ADR 0001). The site is its browser host and cloud id; ``jira_account_id`` is the
+    # bot's own Atlassian account. ``managed_projects`` maps each Managed project key to the ordered
+    # Managed repositories its work lands in (routing only, never a grant). Empty grants nothing.
+    jira_host: str = ""
+    jira_cloud_id: str = ""
+    jira_account_id: str = ""
+    managed_projects: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    allowed_jira_accounts: tuple[str, ...] = ()
+    allowed_jira_groups: tuple[str, ...] = ()
+
+
+def repository_covered(repo: str, managed_repositories: tuple[str, ...]) -> bool:
+    """Whether ``owner/repo`` is a Managed repository: an exact entry, its bare owner, or a glob."""
+    r = repo.lower()
+    owner = r.split("/", 1)[0]
+    for entry in managed_repositories:
+        e = entry.lower()
+        if ("/" in e and fnmatch.fnmatchcase(r, e)) or ("/" not in e and owner == e):
+            return True
+    return False
+
+
+def _load_jira_identity(identity: dict[str, Any]) -> None:
+    """Validate and normalize the Jira identity fields in place; raises ``ValueError``."""
+    from strandly.ops.jira import JiraSite, is_account_id, normalize_project_key
+
+    host, cloud_id = identity.get("jira_host", ""), identity.get("jira_cloud_id", "")
+    if not isinstance(host, str) or not isinstance(cloud_id, str):
+        raise ValueError("identity.jira_host and identity.jira_cloud_id must be strings")
+    if bool(host) != bool(cloud_id):
+        raise ValueError("identity.jira_host and identity.jira_cloud_id must be set together")
+    if host:
+        site = JiraSite(host, cloud_id)
+        identity["jira_host"], identity["jira_cloud_id"] = site.host, site.cloud_id
+    account = identity.get("jira_account_id", "")
+    if not isinstance(account, str) or (account and not is_account_id(account)):
+        raise ValueError("identity.jira_account_id must be an Atlassian account id")
+    for key in ("allowed_jira_accounts", "allowed_jira_groups"):
+        value = identity.get(key, [])
+        if not isinstance(value, list) or not all(isinstance(v, str) and v.strip() for v in value):
+            raise ValueError(f"identity.{key} must be a list of nonempty strings")
+        identity[key] = tuple(v.strip() for v in value)
+    bad = [a for a in identity["allowed_jira_accounts"] if not is_account_id(a)]
+    if bad:
+        raise ValueError(f"identity.allowed_jira_accounts holds values that are not account ids: {bad}")
+    raw = identity.get("managed_projects", {})
+    if not isinstance(raw, dict):
+        raise ValueError("identity.managed_projects must map project keys to repository lists")
+    if raw and not host:
+        raise ValueError("identity.managed_projects needs identity.jira_host and identity.jira_cloud_id")
+    projects: dict[str, tuple[str, ...]] = {}
+    for raw_key, repos in raw.items():
+        project = normalize_project_key(raw_key)
+        if project is None or project in projects:
+            raise ValueError(f"identity.managed_projects key {raw_key!r} is not a (unique) Jira project key")
+        if not isinstance(repos, list) or not repos or not all(
+            isinstance(r, str) and re.fullmatch(r"[\w.-]+/[\w.-]+", r) for r in repos
+        ):
+            raise ValueError(f"identity.managed_projects[{raw_key!r}] must be a nonempty list of owner/repo names")
+        unmanaged = [r for r in repos if not repository_covered(r, identity["managed_repositories"])]
+        if unmanaged:
+            raise ValueError(
+                f"identity.managed_projects[{raw_key!r}] lists repositories outside "
+                f"identity.managed_repositories: {unmanaged}"
+            )
+        projects[project] = tuple(dict.fromkeys(repos))
+    identity["managed_projects"] = projects
 
 
 @dataclass(frozen=True)
@@ -101,6 +169,7 @@ class Profile:
             if not isinstance(value, list) or not all(isinstance(v, str) and v for v in value):
                 raise ValueError(f"identity.{key} must be a list of nonempty strings")
             identity[key] = tuple(value)
+        _load_jira_identity(identity)
         return cls(
             identity=Identity(**identity),
             deployment=Deployment(**raw["deployment"]) if "deployment" in raw else None,
@@ -122,6 +191,17 @@ class Profile:
             "STRANDLY_MENTION_ALLOWED_ORGS": ",".join(i.allowed_orgs),
             "STRANDLY_SKILL_PACKS": ",".join(self.skill_packs),
         }
+        if i.jira_host:
+            values.update({
+                "STRANDLY_JIRA_HOST": i.jira_host,
+                "STRANDLY_JIRA_CLOUD_ID": i.jira_cloud_id,
+                "STRANDLY_JIRA_ACCOUNT_ID": i.jira_account_id,
+                "STRANDLY_JIRA_MANAGED_PROJECTS": json.dumps(
+                    {k: list(v) for k, v in sorted(i.managed_projects.items())}, sort_keys=True
+                ),
+                "STRANDLY_JIRA_ALLOWED_ACCOUNTS": ",".join(i.allowed_jira_accounts),
+                "STRANDLY_JIRA_ALLOWED_GROUPS": json.dumps(list(i.allowed_jira_groups)),
+            })
         if self.deployment is not None:
             legacy = self.context.get("legacy_scope")
             legacy_enabled = legacy is not None and str(legacy).strip() != "" and str(legacy).lower() not in ("false", "0", "no")

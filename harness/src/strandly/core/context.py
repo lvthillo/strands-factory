@@ -43,6 +43,10 @@ PERSON_SLACK_USER_KEY = "personSlackUserId"
 PERSON_TRIGGER_PREFIXES = ("portal:", "acp:")
 # The GitHub issue/PR a mention-poller run was dispatched for (``https://github.com/o/r/pull/1``).
 GITHUB_URL_KEY = "githubUrl"
+# The work item a Jira-ingress run was dispatched for (``https://acme.atlassian.net/browse/PAY-1``),
+# the counterpart of ``githubUrl``. The Jira ingress sets it with ``triggerSource`` ``jira:<accountId>``.
+JIRA_URL_KEY = "jiraUrl"
+JIRA_TRIGGER_PREFIX = "jira:"
 # Stable account identity from the authenticated GitHub API mention item, not its login.
 GITHUB_USER_ID_KEY = "githubUserId"
 GITHUB_ISSUER_KEY = "githubIssuer"

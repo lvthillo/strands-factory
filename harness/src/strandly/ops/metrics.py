@@ -39,6 +39,8 @@ SURFACE_MONITORING = "monitoring"
 # The Slack DM ingress Lambda (ops/lambdas/slack_ingress) — its dispatched/unauthorized/failed
 # counts drill down separately from the GitHub poller.
 SURFACE_SLACK = "slack"
+# The Jira webhook ingress Lambda (ops/lambdas/jira_ingress).
+SURFACE_JIRA = "jira"
 # The short-term session store (memory/session_store.py — snapshot/stash I/O) and the transcript
 # events (memory/transcript.py — TranscriptWriteFailed).
 SURFACE_SESSION = "session"

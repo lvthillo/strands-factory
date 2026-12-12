@@ -19,6 +19,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from strandly.core.constants import (
+    PEOPLE_ATLASSIAN_GSI_NAME,
     PEOPLE_COGNITO_GSI_NAME,
     PEOPLE_GITHUB_GSI_NAME,
     PEOPLE_SLACK_GSI_NAME,
@@ -54,6 +55,9 @@ _SLACK_USER_ID_RE = re.compile(r"^[UWB][A-Z0-9]{1,31}$")
 _PERSON_ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
 # A Cognito ``sub`` (mirrors the dashboard API's ``_PORTAL_USER_RE``): a lowercase UUID.
 _COGNITO_SUB_RE = re.compile(r"^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$")
+# An Atlassian account id (mirrors ``strandly.ops.jira.ACCOUNT_ID_RE``): opaque, case-sensitive,
+# never an email. Matching is by this id only, so a renamed or re-emailed account stays the person.
+_ATLASSIAN_ACCOUNT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9:_-]{0,127}$")
 
 # (kind, key) -> (expires_at, person-or-None)
 _CACHE: dict[tuple[str, str], tuple[float, Person | None]] = {}
@@ -79,6 +83,8 @@ class Person:
     enabled: bool = True
     # The portal user bound to this person. Authenticates the dashboard caller; never introduced.
     cognito_sub: str = ""
+    # The person's Atlassian (Jira Cloud) account id.
+    atlassian_account_id: str = ""
 
     @property
     def identities(self) -> tuple[str, ...]:
@@ -88,6 +94,8 @@ class Person:
             parts.append(f"GitHub @{self.github_login}")
         if self.slack_user_id:
             parts.append(f"Slack {self.slack_user_id}")
+        if self.atlassian_account_id:
+            parts.append(f"Atlassian {self.atlassian_account_id}")
         return tuple(parts)
 
     def introduction(self) -> str:
@@ -128,6 +136,7 @@ def person_from_item(item: dict[str, Any]) -> Person | None:
         slack_user_id=_s("slack_user_id"),
         enabled=enabled,
         cognito_sub=_s("cognito_sub").lower(),
+        atlassian_account_id=_s("atlassian_account_id"),
     )
 
 
@@ -149,6 +158,7 @@ def person_to_item(person: Person, *, now: datetime | None = None) -> dict[str, 
         ("github_login", person.github_login.lower()),
         ("slack_user_id", person.slack_user_id),
         ("cognito_sub", person.cognito_sub.lower()),
+        ("atlassian_account_id", person.atlassian_account_id.strip()),
     ):
         cleaned = _one_line(value)
         if cleaned:
@@ -183,6 +193,14 @@ class PeopleDirectory:
         if not isinstance(user_id, str) or not _SLACK_USER_ID_RE.match(user_id.strip()):
             return None
         return self._lookup("slack", PEOPLE_SLACK_GSI_NAME, "slack_user_id", user_id.strip())
+
+    def find_by_atlassian(self, account_id: str | None) -> Person | None:
+        """The person owning Atlassian ``account_id`` (case-sensitive), or ``None``."""
+        if not isinstance(account_id, str) or not _ATLASSIAN_ACCOUNT_RE.match(account_id.strip()):
+            return None
+        return self._lookup(
+            "atlassian", PEOPLE_ATLASSIAN_GSI_NAME, "atlassian_account_id", account_id.strip()
+        )
 
     def find_by_cognito(self, sub: str | None) -> Person | None:
         """The person bound to the verified Cognito ``sub``, or ``None``."""
@@ -327,8 +345,15 @@ def validate_person(person: Person) -> Person:
     slack = person.slack_user_id.strip()
     if slack and not _SLACK_USER_ID_RE.match(slack):
         raise ValueError(f"slack_user_id {person.slack_user_id!r} is not a Slack user id")
-    if not github and not slack:
-        raise ValueError("a person needs at least one identity (github_login or slack_user_id)")
+    atlassian = person.atlassian_account_id.strip()
+    if atlassian and not _ATLASSIAN_ACCOUNT_RE.match(atlassian):
+        raise ValueError(
+            f"atlassian_account_id {person.atlassian_account_id!r} is not an Atlassian account id"
+        )
+    if not github and not slack and not atlassian:
+        raise ValueError(
+            "a person needs at least one identity (github_login, slack_user_id or atlassian_account_id)"
+        )
     cognito = person.cognito_sub.strip().lower()
     if cognito and not _COGNITO_SUB_RE.match(cognito):
         raise ValueError(f"cognito_sub {person.cognito_sub!r} is not a Cognito user sub")
@@ -340,6 +365,7 @@ def validate_person(person: Person) -> Person:
         github_login=github,
         slack_user_id=slack,
         cognito_sub=cognito,
+        atlassian_account_id=atlassian,
     )
 
 

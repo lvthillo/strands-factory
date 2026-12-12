@@ -9,15 +9,21 @@ explicit default-off switch. See docs/deploy.md.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     import boto3
+
+    from strandly.ops.jira import JiraSite
+
+logger = logging.getLogger(__name__)
 
 # Env/secret keys (one place).
 SECRETS_ARN = "STRANDLY_SECRETS_ARN"
@@ -126,6 +132,25 @@ def slack_channel_id(raw: object) -> str | None:
     value = raw.strip() if isinstance(raw, str) else ""
     return value if _SLACK_CHANNEL_ID_RE.match(value) else None
 
+# Jira Cloud (ADR 0001). The token (a service account's scoped API token: read:jira-work,
+# write:jira-work, read:jira-user) gates every Jira capability, the way STRANDLY_SLACK_BOT_TOKEN
+# gates Slack: without it there is no use_jira, no Jira context, no failure comment. The site,
+# the bot's account id, the managed projects and the allow-lists come from the profile
+# (``profiles.Identity``) and may be overridden here; an explicit empty value revokes.
+JIRA_TOKEN = "STRANDLY_JIRA_TOKEN"
+JIRA_TOKEN_EXPIRES = "STRANDLY_JIRA_TOKEN_EXPIRES"  # ISO date (YYYY-MM-DD) the token expires on
+JIRA_HOST = "STRANDLY_JIRA_HOST"  # acme.atlassian.net
+JIRA_CLOUD_ID = "STRANDLY_JIRA_CLOUD_ID"
+JIRA_ACCOUNT_ID = "STRANDLY_JIRA_ACCOUNT_ID"  # the bot's own Atlassian account id
+JIRA_MANAGED_PROJECTS = "STRANDLY_JIRA_MANAGED_PROJECTS"  # JSON {"PAY": ["owner/repo", ...]}
+JIRA_ALLOWED_ACCOUNTS = "STRANDLY_JIRA_ALLOWED_ACCOUNTS"  # comma-separated account ids
+JIRA_ALLOWED_GROUPS = "STRANDLY_JIRA_ALLOWED_GROUPS"  # JSON list of group names or ids
+# Rolling 24-hour cap on use_jira writes per deployment, counted in this DynamoDB table. On unless
+# STRANDLY_JIRA_THROTTLE_ENABLED is "false"; the limit falls back to JiraSettings.throttle_limit.
+JIRA_THROTTLE_ENABLED = "STRANDLY_JIRA_THROTTLE_ENABLED"
+JIRA_THROTTLE_LIMIT = "STRANDLY_JIRA_THROTTLE_LIMIT"
+JIRA_WRITE_TABLE = "STRANDLY_JIRA_WRITE_TABLE"
+
 # Independent GitHub write-audit (ops/lambdas/mention_poller/audit.py): an out-of-band scheduled job that asks
 # GitHub directly what our token's account actually did, and flags any write outside the
 # allow-list. Gated on a non-empty allow-list AND a token (its own read-only token ideally).
@@ -205,6 +230,48 @@ class SlackSettings:
     allowed_users: tuple[str, ...] = ()
     home_channel: str | None = None
     home_channel_enabled: bool = False
+
+
+@dataclass(frozen=True)
+class JiraSettings:
+    """Jira Cloud for ``use_jira``, the Jira context plugin, the failure comment and the audit.
+
+    ``site`` is ``None`` when the host/cloud id are unset or malformed; ``enabled`` needs both a
+    site and a token. ``managed_projects`` (project key -> ordered repositories) is the boundary
+    for every Jira read and write; an empty map answers no mentions and writes nothing.
+    """
+
+    site: JiraSite | None = None
+    token: str = ""
+    account_id: str = ""
+    managed_projects: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
+    allowed_accounts: tuple[str, ...] = ()
+    allowed_groups: tuple[str, ...] = ()
+    throttle_enabled: bool = True
+    throttle_limit: int = 50
+    write_table: str | None = None
+    token_expires: str | None = None
+
+    @property
+    def enabled(self) -> bool:
+        return bool(self.site is not None and self.token)
+
+    @property
+    def project_keys(self) -> tuple[str, ...]:
+        return tuple(sorted(self.managed_projects))
+
+    def is_managed_project(self, key: object) -> bool:
+        from strandly.ops.jira import normalize_project_key
+
+        normalized = normalize_project_key(key)
+        return normalized is not None and normalized in self.managed_projects
+
+    def repositories_for(self, key: object) -> tuple[str, ...]:
+        """The project's Managed repositories in profile order (routing only), else ``()``."""
+        from strandly.ops.jira import normalize_project_key
+
+        normalized = normalize_project_key(key)
+        return tuple(self.managed_projects.get(normalized, ())) if normalized else ()
 
 
 @dataclass(frozen=True)
@@ -392,6 +459,71 @@ class Config:
         if not self.slack_enabled or not home_channel_enabled(self.get(SLACK_HOME_CHANNEL_ENABLED)):
             return None
         return slack_channel_id(self.get(SLACK_HOME_CHANNEL))
+
+    @property
+    def jira(self) -> JiraSettings:
+        """Jira settings, resolved from the profile defaults under the secret and environment.
+
+        Malformed values fail closed: an unparseable site is no site, an unparseable project map
+        or group list is empty.
+        """
+        from strandly.ops.jira import JiraSite, normalize_project_key
+
+        site: JiraSite | None = None
+        host, cloud_id = self.get(JIRA_HOST), self.get(JIRA_CLOUD_ID)
+        if host and cloud_id:
+            try:
+                site = JiraSite(host, cloud_id)
+            except ValueError:
+                logger.warning("jira: invalid %s/%s; Jira is off", JIRA_HOST, JIRA_CLOUD_ID)
+        projects: dict[str, tuple[str, ...]] = {}
+        raw_projects = self.get(JIRA_MANAGED_PROJECTS)
+        if raw_projects:
+            try:
+                parsed = json.loads(raw_projects)
+            except ValueError:
+                parsed = None
+            if isinstance(parsed, dict):
+                for raw_key, repos in parsed.items():
+                    key = normalize_project_key(raw_key)
+                    if key and isinstance(repos, list):
+                        projects[key] = tuple(r for r in repos if isinstance(r, str) and r)
+            else:
+                logger.warning("jira: %s is not a JSON object; no managed projects", JIRA_MANAGED_PROJECTS)
+        groups: tuple[str, ...] = ()
+        raw_groups = self.get(JIRA_ALLOWED_GROUPS)
+        if raw_groups:
+            try:
+                parsed_groups = json.loads(raw_groups)
+            except ValueError:
+                parsed_groups = None
+            if isinstance(parsed_groups, list):
+                groups = tuple(g.strip() for g in parsed_groups if isinstance(g, str) and g.strip())
+            else:
+                logger.warning("jira: %s is not a JSON list; no allowed groups", JIRA_ALLOWED_GROUPS)
+        accounts = tuple(a.strip() for a in (self.get(JIRA_ALLOWED_ACCOUNTS) or "").split(",") if a.strip())
+        throttle_limit = JiraSettings.throttle_limit
+        raw_limit = (self.get(JIRA_THROTTLE_LIMIT) or "").strip()
+        if raw_limit.isdigit() and int(raw_limit) > 0:
+            throttle_limit = int(raw_limit)
+        return JiraSettings(
+            site=site,
+            token=self.get(JIRA_TOKEN) or "",
+            account_id=(self.get(JIRA_ACCOUNT_ID) or "").strip(),
+            managed_projects=projects,
+            allowed_accounts=accounts,
+            allowed_groups=groups,
+            # Anything but an explicit "false" keeps the cap on, so a typo cannot disable it.
+            throttle_enabled=(self.get(JIRA_THROTTLE_ENABLED) or "").strip().lower() != "false",
+            throttle_limit=throttle_limit,
+            write_table=self.get(JIRA_WRITE_TABLE),
+            token_expires=self.get(JIRA_TOKEN_EXPIRES),
+        )
+
+    @property
+    def jira_enabled(self) -> bool:
+        """Jira is on only with a token AND a valid site."""
+        return self.jira.enabled
 
     @property
     def search_mcp_url(self) -> str | None:

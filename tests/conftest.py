@@ -214,6 +214,28 @@ def _hermetic_self_login(monkeypatch):
     monkeypatch.setattr(github_client, "_self_login_cache", {})
 
 
+@pytest.fixture(autouse=True)
+def _hermetic_jira(monkeypatch):
+    """No test reaches a real Jira: the transport refuses unless ``fake_jira`` replaces it."""
+    from strandly.ops import jira
+
+    def _refuse(method, url, headers, body, timeout):  # noqa: ANN001
+        raise AssertionError(f"unexpected real Jira call: {method} {url} (use the fake_jira fixture)")
+
+    monkeypatch.setattr(jira, "_transport", _refuse)
+
+
+@pytest.fixture
+def fake_jira(monkeypatch):
+    """A recording fake Jira Cloud installed as ``strandly.ops.jira._transport`` (``tests/fake_jira.py``)."""
+    from fake_jira import FakeJira
+    from strandly.ops import jira
+
+    fake = FakeJira()
+    monkeypatch.setattr(jira, "_transport", fake)
+    return fake
+
+
 def text_response_events(text: str, stop_reason: str = "end_turn") -> list[dict[str, Any]]:
     """Raw model wire-format stream for a plain text response (what the event loop consumes)."""
     return [

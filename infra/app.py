@@ -23,6 +23,7 @@ from stacks.cost_stack import CostStack
 from stacks.dashboard_stack import ActionsIngress, DashboardStack
 from stacks.data_stack import DataStack
 from stacks.ingress_stack import IngressStack
+from stacks.jira_stack import JiraStack
 from stacks.monitoring_stack import MonitoringStack
 from stacks.oidc_stack import OidcStack
 from stacks.provider_federation import load_provider_federation
@@ -243,6 +244,20 @@ if runtime_arn:
             poller_asset=ctx("poller_asset"),
             alarm_topic=home_channel_enabled(ctx("slack_home_channel_enabled")) and ctx_bool("monitoring_enabled", True),
             home_channel=home_channel_enabled(ctx("slack_home_channel_enabled")),
+            env=env,
+        )
+
+    # Jira Cloud ingress: push-based like Slack, gated on a deployed runtime AND the externally
+    # created Jira secret (webhook secret, optional read-only API token). Reuses the poller asset.
+    jira_secret_arn = ctx("jira_secret_arn")
+    if jira_secret_arn:
+        JiraStack(
+            app,
+            naming.stack("Jira"),
+            naming=naming,
+            runtime_arn=runtime_arn,
+            jira_secret_arn=jira_secret_arn,
+            poller_asset=ctx("poller_asset"),
             env=env,
         )
 

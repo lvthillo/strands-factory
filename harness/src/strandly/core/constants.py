@@ -485,6 +485,8 @@ PEOPLE_SLACK_GSI_NAME = "by_slack"
 # Keyed on ``cognito_sub``: the portal user bound to the person (the dashboard API resolves the
 # signed-in caller through it).
 PEOPLE_COGNITO_GSI_NAME = "by_cognito"
+# Keyed on ``atlassian_account_id``: the Jira Cloud account (an opaque account id, never an email).
+PEOPLE_ATLASSIAN_GSI_NAME = "by_atlassian"
 
 # Runtime payload key the dashboard API sets to ``true`` (a JSON boolean, nothing else counts) on a
 # chat launch it received as a direct Lambda invoke, i.e. with no API Gateway or authorizer context,

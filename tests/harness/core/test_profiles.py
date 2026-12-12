@@ -182,3 +182,68 @@ def test_accepted_coordinates_never_alias_scopes_across_functions():
     assert not [(a, b) for a in prefixes for b in prefixes if a != b and b.startswith(a + "-")]
     assert len(accepted) > 100
     assert _deployment("managed", "prod") and _deployment("sandbox-x", "prod")  # a first segment is fine
+
+
+JIRA_HOST = "example.atlassian.net"
+JIRA_CLOUD = "11111111-2222-3333-4444-555555555555"
+
+
+def jira_profile(tmp_path, **identity):
+    data = profile_data()
+    data["identity"].update({"jira_host": JIRA_HOST, "jira_cloud_id": JIRA_CLOUD, **identity})
+    path = tmp_path / "profile.json"
+    path.write_text(json.dumps(data))
+    return path
+
+
+def test_profile_carries_jira_site_projects_and_allow_lists(tmp_path):
+    path = jira_profile(
+        tmp_path,
+        jira_account_id="712020:abc",
+        managed_projects={"pay": ["example-user/example"]},
+        allowed_jira_accounts=["5b10ac8d82e05b22cc7d4ef5"],
+        allowed_jira_groups=["jira-devs"],
+    )
+    jira = Config({"STRANDLY_PROFILE": str(path)}).jira
+    assert jira.site is not None and jira.site.host == JIRA_HOST
+    assert jira.account_id == "712020:abc"
+    assert dict(jira.managed_projects) == {"PAY": ("example-user/example",)}
+    assert jira.allowed_accounts == ("5b10ac8d82e05b22cc7d4ef5",)
+    assert jira.allowed_groups == ("jira-devs",)
+    assert not jira.enabled  # no token
+    assert Config({"STRANDLY_PROFILE": str(path), "STRANDLY_JIRA_TOKEN": "t"}).jira_enabled
+
+
+def test_profile_rejects_routing_to_an_unmanaged_repository(tmp_path):
+    with pytest.raises(ValueError, match="outside identity.managed_repositories"):
+        Profile.load(jira_profile(tmp_path, managed_projects={"PAY": ["someone-else/repo"]}))
+
+
+def test_profile_rejects_projects_without_a_site(tmp_path):
+    data = profile_data()
+    data["identity"]["managed_projects"] = {"PAY": ["example-user/example"]}
+    path = tmp_path / "profile.json"
+    path.write_text(json.dumps(data))
+    with pytest.raises(ValueError, match="jira_host"):
+        Profile.load(path)
+
+
+def test_no_jira_profile_grants_nothing(tmp_path):
+    path = tmp_path / "profile.json"
+    path.write_text(json.dumps(profile_data()))
+    assert not any(k.startswith("STRANDLY_JIRA_") for k in Profile.load(path).runtime_values())
+    jira = Config({"STRANDLY_PROFILE": str(path), "STRANDLY_JIRA_TOKEN": "t"}).jira
+    assert not jira.enabled and jira.project_keys == ()
+
+
+def test_explicit_empty_revokes_managed_projects(tmp_path):
+    path = jira_profile(tmp_path, managed_projects={"PAY": ["example-user/example"]})
+    config = Config({"STRANDLY_PROFILE": str(path), "STRANDLY_JIRA_MANAGED_PROJECTS": "{}"})
+    assert config.jira.project_keys == ()
+    assert not Config({"STRANDLY_PROFILE": str(path), "STRANDLY_JIRA_MANAGED_PROJECTS": "nope"}).jira.project_keys
+
+
+def test_jira_write_cap_settings():
+    assert Config({}).jira.throttle_limit == 50 and Config({}).jira.throttle_enabled
+    config = Config({"STRANDLY_JIRA_THROTTLE_LIMIT": "5", "STRANDLY_JIRA_THROTTLE_ENABLED": "false"})
+    assert config.jira.throttle_limit == 5 and not config.jira.throttle_enabled

@@ -326,6 +326,19 @@ class Naming:
         return f"{self.hyphen}-dedup"
 
     @property
+    def jira_write_table(self) -> str:
+        """The Jira write cap's rolling log (one TTL-reaped row per agent write to Jira)."""
+        return f"{self.hyphen}-jirawrites"
+
+    @property
+    def jira_function(self) -> str:
+        return f"{self.hyphen}-jira-ingress"
+
+    @property
+    def jira_audit_function(self) -> str:
+        return f"{self.hyphen}-jira-audit"
+
+    @property
     def mention_log_table(self) -> str:
         return f"{self.hyphen}-mentionlog"
 

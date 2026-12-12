@@ -82,6 +82,58 @@ def github_session_belongs_to(session_id: str, repo: str) -> bool:
     return digest == repo_digest(repo) and canonical_session_id(repo, kind, number) == session_id
 
 
+# Jira Cloud work items (``PROJ-123``) on one site. The site's first host label is readable but
+# not unique (``acme.atlassian.net`` / ``acme.jira.com``); the digest of the full host tells them
+# apart, and the ``jira-`` prefix keeps every id disjoint from ``gh-`` ones.
+JIRA_SITE_DIGEST_LEN = 8
+_JIRA_ITEM_ID = re.compile(
+    r"jira-(?P<site>[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)-(?P<digest>[0-9a-f]{8})"
+    r"-(?P<key>[a-z][a-z0-9_]{1,29})-(?P<number>[1-9][0-9]{0,9})"
+)
+_JIRA_HOST = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$")
+_JIRA_ISSUE_KEY = re.compile(r"^([A-Za-z][A-Za-z0-9_]{1,29})-([1-9][0-9]{0,9})$")
+
+
+def jira_site_digest(host: str) -> str:
+    """The first 8 hex characters of the SHA-256 of the lowercased site host."""
+    return hashlib.sha256((host or "").strip().lower().encode("utf-8")).hexdigest()[:JIRA_SITE_DIGEST_LEN]
+
+
+def jira_session_id(host: str, issue_key: str) -> str:
+    """The id every surface uses for a work item: ``jira-<site>-<h8>-<key>-<number>``, lowercase.
+
+    ``host`` is the site's browser host (``acme.atlassian.net``), ``issue_key`` the work item key
+    (``PAY-123``, any case). Raises ``ValueError`` for a malformed host or key.
+    """
+    site = (host or "").strip().lower()
+    if not _JIRA_HOST.match(site):
+        raise ValueError(f"not a Jira site host: {host!r}")
+    match = _JIRA_ISSUE_KEY.match((issue_key or "").strip())
+    if match is None:
+        raise ValueError(f"not a work item key: {issue_key!r}")
+    return f"jira-{site.split('.', 1)[0]}-{jira_site_digest(site)}-{match[1].lower()}-{int(match[2])}"
+
+
+def parse_jira_session_id(session_id: str) -> tuple[str, str, str, int] | None:
+    """``(site, digest, KEY, number)`` of a :func:`jira_session_id` (key upper-cased), else ``None``."""
+    m = _JIRA_ITEM_ID.fullmatch(session_id or "")
+    if m is None:
+        return None
+    return m["site"], m["digest"], m["key"].upper(), int(m["number"])
+
+
+def jira_session_belongs_to(session_id: str, host: str) -> bool:
+    """Whether ``session_id`` is exactly the id of one of ``host``'s work items."""
+    parsed = parse_jira_session_id(session_id)
+    if parsed is None:
+        return False
+    _, digest, key, number = parsed
+    try:
+        return digest == jira_site_digest(host) and jira_session_id(host, f"{key}-{number}") == session_id
+    except ValueError:
+        return False
+
+
 def sanitize_session_id(raw: str) -> str:
     """Make an id filesystem- and AgentCore-safe (no slashes/spaces)."""
     return _UNSAFE.sub("-", raw).strip("-") or "session"

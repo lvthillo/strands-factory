@@ -235,3 +235,28 @@ def test_sandbox_session_ids_are_digests_of_the_whole_key():
     assert sid == sandbox_session_id("gh-o-r-96458419-issue-1")
     assert RUNTIME_SESSION_ID_MIN_LEN <= len(sid) <= 256
     assert len(sandbox_session_id("x" * 5000)) == len(sid) == 40
+
+
+def test_jira_session_ids_round_trip_and_never_collide():
+    from strandly.core.session_ids import (
+        jira_session_belongs_to,
+        jira_session_id,
+        parse_github_session_id,
+        parse_jira_session_id,
+    )
+
+    sid = jira_session_id("Acme.atlassian.net", "pay-123")
+    assert sid == sid.lower() and sid.startswith("jira-acme-") and sid.endswith("-pay-123")
+    assert sid.replace("-", "").isalnum()
+    site, digest, key, number = parse_jira_session_id(sid)
+    assert (site, key, number) == ("acme", "PAY", 123)
+    assert jira_session_belongs_to(sid, "acme.atlassian.net")
+    assert not jira_session_belongs_to(sid, "acme.jira.com")
+    assert jira_session_id("acme.jira.com", "PAY-123") != sid
+    assert jira_session_id("my-co.atlassian.net", "A_1-9").startswith("jira-my-co-")
+    assert parse_jira_session_id(jira_session_id("my-co.atlassian.net", "A_1-9"))[2:] == ("A_1", 9)
+    assert parse_github_session_id(sid) is None
+    assert parse_jira_session_id("gh-acme-pay-1a2b3c4d-issue-123") is None
+    for bad in (("acme.atlassian.net", "PAY-0"), ("acme.atlassian.net", "1PAY-2"), ("", "PAY-1")):
+        with pytest.raises(ValueError):
+            jira_session_id(*bad)
