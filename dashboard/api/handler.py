@@ -1305,7 +1305,8 @@ def _whoami(event: dict[str, Any], people: PeopleDirectory | None) -> dict[str, 
         return {"github": None, "person": None}
     return {"github": person.github_login or None,
             "person": {"person_id": person.person_id, "name": person.name, "role": person.role,
-                       "github_login": person.github_login, "slack_user_id": person.slack_user_id}}
+                       "github_login": person.github_login, "slack_user_id": person.slack_user_id,
+                       "atlassian_account_id": person.atlassian_account_id}}
 
 
 def _chat_model(body: dict[str, Any]) -> tuple[str | None, str | None] | None:

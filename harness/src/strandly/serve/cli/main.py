@@ -6,7 +6,7 @@ Deploy and operate:
 - ``deploy``                   — deploy the agent runtime (``cdk deploy`` of the AgentRuntime stack).
 - ``serve agentcore``          — the deployed runtime's entrypoint.
 - ``invoke "<prompt>"``        — fire-and-forget a long task; ``poll <taskId>`` reads it back.
-- ``people {list,add,remove}`` — edit the people directory (``ops/people.py``, docs/deploy.md).
+- ``people {list,add|edit,remove}`` — edit the people directory (``ops/people.py``, docs/deploy.md).
 
 Talk to the deployment:
 - ``login`` / ``logout``       — browser (PKCE) sign-in for the dashboard API (``~/.strandly/auth.json``);
@@ -182,12 +182,20 @@ def build_parser() -> argparse.ArgumentParser:
     )
     people_sub = p_people.add_subparsers(dest="people_command", required=True)
     people_sub.add_parser("list", help="print every person")
-    p_add = people_sub.add_parser("add", help="add or replace a person (needs ≥1 identity)")
+    p_add = people_sub.add_parser(
+        "add", aliases=["edit"], help="add or replace a person (needs ≥1 identity)"
+    )
     p_add.add_argument("person_id", help="stable slug for the person, e.g. example-maintainer")
     p_add.add_argument("--name", default="", help='display name, e.g. "Example Maintainer"')
     p_add.add_argument("--role", default="", help="e.g. maintainer")
     p_add.add_argument("--github", default="", help="GitHub login (case-insensitive)")
     p_add.add_argument("--slack", default="", help="Slack user id, e.g. U0123ABC")
+    p_add.add_argument(
+        "--atlassian",
+        default="",
+        help="Atlassian account id, or an email resolved to it now through Jira user search "
+        "(only the id is stored)",
+    )
     bind = p_add.add_mutually_exclusive_group()
     bind.add_argument(
         "--cognito", default="", help="bind the portal user with this Cognito username or email"
@@ -227,7 +235,7 @@ def _parse_env(pairs: list[str]) -> dict[str, str]:
 
 
 def _people_command(args: argparse.Namespace) -> int:
-    """``strandly people {list,add,remove}`` — the operator path into the people directory.
+    """``strandly people {list,add|edit,remove}`` — the operator path into the people directory.
 
     Runs with the operator's own AWS credentials against the table by name; the deployed agent has
     no grant on this table (see ``ops/people.py``), which is the point — editing who may trigger
@@ -252,8 +260,9 @@ def _people_command(args: argparse.Namespace) -> int:
         rows = [vars(p) for p in people.list_people(client, table)]
         print(json.dumps(rows, indent=2))
         return 0
-    if args.people_command == "add":
+    if args.people_command in ("add", "edit"):
         try:
+            atlassian = _resolve_atlassian_account(args.atlassian)
             if args.unbind_cognito:
                 cognito_sub = ""
             elif args.cognito_sub or args.cognito:
@@ -273,16 +282,62 @@ def _people_command(args: argparse.Namespace) -> int:
                     slack_user_id=args.slack,
                     enabled=not args.disabled,
                     cognito_sub=cognito_sub,
+                    atlassian_account_id=atlassian,
                 ),
             )
         except ValueError as e:
-            print(f"people add: {e}", file=sys.stderr)
+            print(f"people {args.people_command}: {e}", file=sys.stderr)
             return 1
         print(json.dumps(vars(stored), indent=2))
         return 0
     people.remove_person(client, table, args.person_id)
     print(f"removed {args.person_id}")
     return 0
+
+
+def _resolve_atlassian_account(value: str) -> str:
+    """The Atlassian account id ``--atlassian`` names (``""`` for none); ``ValueError`` otherwise.
+
+    An email is looked up once, now, through Jira user search and only the account id it resolves
+    to is returned — the people directory never stores an email. It must resolve to exactly one
+    account: guessing between several would link the wrong person to Jira mentions.
+    """
+    from strandly.ops.jira import JiraClient, JiraError, is_account_id
+
+    value = value.strip()
+    if not value:
+        return ""
+    if "@" not in value:
+        if not is_account_id(value):
+            raise ValueError(f"--atlassian {value!r} is neither an email nor an Atlassian account id")
+        return value
+
+    from strandly.core.config import Config
+
+    jira = Config.load().jira
+    if not jira.enabled or jira.site is None or not jira.token:
+        raise ValueError(
+            "--atlassian by email needs Jira configured (STRANDLY_JIRA_HOST, STRANDLY_JIRA_CLOUD_ID, "
+            "STRANDLY_JIRA_TOKEN); paste the account id instead"
+        )
+    try:
+        users = JiraClient(jira.site, jira.token).user_search(value)
+    except JiraError as e:
+        raise ValueError(f"Jira user search for {value!r} failed ({e}); paste the account id instead") from e
+    wanted = value.lower()
+    # Search is fuzzy; when Jira shows the email, only an exact (case-insensitive) match counts.
+    matches = {
+        str(u.get("accountId"))
+        for u in users
+        if is_account_id(u.get("accountId"))
+        and (not u.get("emailAddress") or str(u["emailAddress"]).lower() == wanted)
+    }
+    if len(matches) != 1:
+        found = "no Atlassian account" if not matches else f"{len(matches)} Atlassian accounts"
+        raise ValueError(
+            f"{found} match {value!r} (the email may be hidden); paste the account id instead"
+        )
+    return matches.pop()
 
 
 def _stored_cognito_sub(client: Any, table: str, person_id: str) -> str:

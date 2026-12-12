@@ -44,6 +44,7 @@ _MIRRORED = {
     "PEOPLE_GITHUB_GSI": constants.PEOPLE_GITHUB_GSI_NAME,
     "PEOPLE_SLACK_GSI": constants.PEOPLE_SLACK_GSI_NAME,
     "PEOPLE_COGNITO_GSI": constants.PEOPLE_COGNITO_GSI_NAME,
+    "PEOPLE_ATLASSIAN_GSI": constants.PEOPLE_ATLASSIAN_GSI_NAME,
     # The sandbox runtime is a CDK resource now (infra/stacks/sandbox_stack.py), so the CDK venv
     # carries its own copy of the values that configure it. SANDBOX_MOUNT_PATH is the load-bearing
     # one: the CDK sets it as the session-storage mountPath and the harness sends it as the cwd of

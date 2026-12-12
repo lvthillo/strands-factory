@@ -14,6 +14,7 @@ from constructs import Construct
 
 from .common import (
     MENTION_LOG_GSI,
+    PEOPLE_ATLASSIAN_GSI,
     PEOPLE_COGNITO_GSI,
     PEOPLE_GITHUB_GSI,
     PEOPLE_SLACK_GSI,
@@ -122,6 +123,15 @@ class DataStack(Stack):
             index_name=PEOPLE_COGNITO_GSI,
             partition_key=dynamodb.Attribute(
                 name="cognito_sub", type=dynamodb.AttributeType.STRING
+            ),
+            projection_type=dynamodb.ProjectionType.ALL,
+        )
+        # The Jira author's Atlassian account (the Jira ingress's author -> person lookup). Added
+        # in place like by_cognito: one new GSI per table update.
+        self.people.add_global_secondary_index(
+            index_name=PEOPLE_ATLASSIAN_GSI,
+            partition_key=dynamodb.Attribute(
+                name="atlassian_account_id", type=dynamodb.AttributeType.STRING
             ),
             projection_type=dynamodb.ProjectionType.ALL,
         )

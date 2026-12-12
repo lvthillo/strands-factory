@@ -55,13 +55,15 @@ WORK_PRODUCT_SESSION_GSI = "by_session"
 
 # The SPARSE GSIs on the people-directory table (ingress allow-list + cross-surface identity).
 # Mirror strandly.core.constants.PEOPLE_GITHUB_GSI_NAME / PEOPLE_SLACK_GSI_NAME /
-# PEOPLE_COGNITO_GSI_NAME (canonical; read by ops/people.py) — the sync test guards them.
-# ``by_github`` is keyed on ``github_login``, ``by_slack`` on ``slack_user_id``, ``by_cognito`` on
-# ``cognito_sub`` (the portal user bound to the person); a row appears only in the indexes whose key
-# it carries. DynamoDB adds at most one GSI per table update: add a new index in its own deploy.
+# PEOPLE_COGNITO_GSI_NAME / PEOPLE_ATLASSIAN_GSI_NAME (canonical; read by ops/people.py) — the sync
+# test guards them. ``by_github`` is keyed on ``github_login``, ``by_slack`` on ``slack_user_id``,
+# ``by_cognito`` on ``cognito_sub`` (the portal user bound to the person), ``by_atlassian`` on
+# ``atlassian_account_id`` (the Jira author); a row appears only in the indexes whose key it
+# carries. DynamoDB adds at most one GSI per table update: add a new index in its own deploy.
 PEOPLE_GITHUB_GSI = "by_github"
 PEOPLE_SLACK_GSI = "by_slack"
 PEOPLE_COGNITO_GSI = "by_cognito"
+PEOPLE_ATLASSIAN_GSI = "by_atlassian"
 
 # --- sandbox runtime: mirrored (the SandboxStack configures the real resource) ---
 # Copies of strandly.core.constants (this package imports without the harness), guarded by
