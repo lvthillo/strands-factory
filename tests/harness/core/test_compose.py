@@ -145,3 +145,19 @@ def test_home_channel_block_adds_to_the_slack_reply_block():
 def test_no_home_channel_block_without_a_home_channel():
     out = compose(tool_names=["use_slack"], slack_reply=True)
     assert "invoked from Slack (a DM" in out and "Slack home channel" not in out
+
+
+def test_use_jira_block_gated_on_tool_presence_and_names_the_managed_projects():
+    with_jira = compose(tool_names=["shell", "use_jira"], jira_projects={"PAY": ("acme/pay",), "OPS": ()})
+    assert "`use_jira`" in with_jira
+    assert "`OPS` → no repositories; `PAY` → `acme/pay`" in with_jira
+    assert "every call is refused" in compose(tool_names=["use_jira"])
+    assert "use_jira" not in compose(tool_names=["shell"], jira_projects={"PAY": ("acme/pay",)})
+
+
+def test_jira_run_section_without_a_work_item_still_introduces_the_requester():
+    from strandly.core.prompt.compose import JiraRun
+
+    prompt = compose(jira_run=JiraRun("Ann (Jira account `a1`)", "a1", "Ann"))
+    assert "A Jira mention started this run: Ann" in prompt and "[~accountid:a1]" in prompt
+    assert "Requested by" not in prompt.split("## Who you are talking to", 1)[1]

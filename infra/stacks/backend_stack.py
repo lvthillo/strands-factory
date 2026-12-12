@@ -147,6 +147,8 @@ class BackendStack(Stack):
             # runtime success rate had no data behind it. Static per-env string (`Strandly-prod`),
             # so it never churns the custom resource on its own.
             "STRANDLY_METRICS_NAMESPACE": naming.metrics_namespace,
+            # The Jira write cap's log (DataStack), by name; unused until Jira is configured.
+            "STRANDLY_JIRA_WRITE_TABLE": naming.jira_write_table,
         }
 
         if with_kb:

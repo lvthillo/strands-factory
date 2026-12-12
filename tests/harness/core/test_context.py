@@ -164,3 +164,48 @@ def test_slack_thread_ts_from_ingress_payload():
 )
 def test_slack_thread_ts_is_none_unless_ts_shaped(event):
     assert RuntimeContext(event=event).slack_thread_ts is None
+
+
+# ---- the Jira requester ---------------------------------------------------------------------------
+
+_JIRA_ACCOUNT = "712020:aaaaaaaa-0000-0000-0000-000000000001"
+_JIRA_PERSON = {"personId": "ann", "personName": "Ann", "personRole": "dev", "personGithub": "ann-gh"}
+_JIRA_RUN = {
+    "triggerSource": f"jira:{_JIRA_ACCOUNT}",
+    "jiraAccountId": _JIRA_ACCOUNT,
+    "jiraDisplayName": "Ann Example",
+    "jiraUrl": "https://example.atlassian.net/browse/PAY-1",
+}
+
+
+def test_a_jira_run_trusts_the_ingress_person_for_credit_but_never_for_memory():
+    from strandly.memory.scopes import TEAM_ACTOR, memory_actor
+
+    ctx = RuntimeContext(event={**_JIRA_RUN, **_JIRA_PERSON, "personSlackUserId": "U0ANN"}, session_id="jira-x")
+
+    requester = ctx.jira_requester
+    assert requester is not None
+    assert (requester.account_id, requester.display_name, requester.github) == (_JIRA_ACCOUNT, "Ann Example", "ann-gh")
+    assert "GitHub @ann-gh" in requester.introduction()
+    # Jira runs stay on team memory, whatever person keys ride along.
+    assert ctx.person is None
+    assert memory_actor(ctx) == TEAM_ACTOR
+
+
+def test_a_jira_requester_without_a_person_row():
+    requester = RuntimeContext(event=_JIRA_RUN).jira_requester
+    assert requester is not None and requester.person is None and requester.github == ""
+
+
+@pytest.mark.parametrize(
+    "event",
+    [
+        {**_JIRA_PERSON, "triggerSource": "github:@ann-gh", "jiraAccountId": _JIRA_ACCOUNT},  # another surface
+        {**_JIRA_PERSON, "triggerSource": "portal:chat"},
+        {**_JIRA_RUN, "jiraAccountId": "712020:someone-else"},  # inconsistent payload
+        {**_JIRA_RUN, "triggerSource": "jira:ann@example.com"},  # not an account id
+        None,
+    ],
+)
+def test_jira_requester_is_only_read_from_a_consistent_jira_payload(event):
+    assert RuntimeContext(event=event).jira_requester is None

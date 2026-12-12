@@ -38,6 +38,7 @@ class RuntimeIamStack(Stack):
         sandbox_runtime_arn: str | None = None,
         run_ledger_table: str | None = None,
         work_product_table: str | None = None,
+        jira_write_table: str | None = None,
         config_secret_arn: str | None = None,
         session_bucket: str | None = None,
         **kwargs: object,
@@ -93,6 +94,18 @@ class RuntimeIamStack(Stack):
                     actions=["dynamodb:PutItem"],
                     resources=[
                         f"arn:aws:dynamodb:{self.region}:{self.account}:table/{run_ledger_table}"
+                    ],
+                )
+            )
+        if jira_write_table:
+            # The Jira write cap (tools/use_jira): append a row per write, count the last 24 h.
+            # No read of a row, no update, no delete.
+            statements.append(
+                iam.PolicyStatement(
+                    sid="JiraWriteCap",
+                    actions=["dynamodb:PutItem", "dynamodb:Query"],
+                    resources=[
+                        f"arn:aws:dynamodb:{self.region}:{self.account}:table/{jira_write_table}"
                     ],
                 )
             )

@@ -126,6 +126,19 @@ class DataStack(Stack):
             projection_type=dynamodb.ProjectionType.ALL,
         )
 
+        # Jira write cap: one row per agent write to Jira (pk="writes", sk=<ISO time>#<uuid>),
+        # counted over the last 24 h and TTL-reaped after 25 h. Empty unless Jira is configured.
+        self.jira_writes = dynamodb.Table(
+            self,
+            "JiraWrites",
+            table_name=naming.jira_write_table,
+            partition_key=dynamodb.Attribute(name="pk", type=dynamodb.AttributeType.STRING),
+            sort_key=dynamodb.Attribute(name="sk", type=dynamodb.AttributeType.STRING),
+            billing_mode=dynamodb.BillingMode.PAY_PER_REQUEST,
+            time_to_live_attribute="expires_at",
+            removal_policy=removal,
+        )
+
         # Work products: one row per review/triage/first-response artifact the runtime emits (the
         # portal's Today/Review/Triage surface reads it, curate writes it). NOT TTL-reaped — a
         # curated/posted artifact is durable record, not a rolling window — and PITR-protected like

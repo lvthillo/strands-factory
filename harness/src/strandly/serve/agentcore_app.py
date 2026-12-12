@@ -32,7 +32,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from strandly.core.agent import check_model
-from strandly.core.config import Config
+from strandly.core.config import Config, JiraSettings
 from strandly.core.constants import (
     CHAT_EFFORT_KEY,
     CHAT_EFFORT_MAX_CHARS,
@@ -40,10 +40,12 @@ from strandly.core.constants import (
     CHAT_MODEL_MAX_CHARS,
 )
 from strandly.core.context import (
+    JIRA_URL_KEY,
     PERSON_TRIGGER_PREFIXES,
     PORTAL_USER_KEY,
     TRIGGER_SOURCE_KEY,
     RuntimeContext,
+    jira_requester_of,
     person_of,
 )
 from strandly.core.events import TurnStreamError
@@ -84,6 +86,41 @@ RUN_TERMINATED_REASON = (
     "RuntimeTerminated: the agent runtime was stopped (SIGTERM, e.g. its 8-hour session limit) "
     "before this run finished"
 )
+
+
+def _post_jira_failure_comment(jira: JiraSettings, payload: dict[str, Any]) -> bool:
+    """Post the short failure comment on a failed Jira-triggered run's work item; whether it went.
+
+    Jira's counterpart of the GitHub 😕 reaction (Jira has no public reactions API), so a mention is
+    never left unanswered. Only for a ``jira:`` run whose ``jiraUrl`` is a browse URL on the
+    configured site, and only on a work item Jira places in a managed project. Blocking: run it in
+    a thread. Says nothing about the error itself, which may carry internal detail.
+    """
+    from strandly.ops.jira import JiraClient, markdown_to_adf
+    from strandly.tools.jira import resolve_jira_account
+
+    requester = jira_requester_of(payload)
+    if not jira.enabled or jira.site is None or requester is None:
+        return False
+    # The startup identity check may be what failed this run: never post as another account.
+    if jira.account_id and resolve_jira_account(jira) != jira.account_id:
+        logger.warning("jira failure comment: the token is not the configured account; not posting")
+        return False
+    key = jira.site.issue_key_from_url(payload.get(JIRA_URL_KEY))
+    if key is None:
+        return False
+    client = JiraClient(jira.site, jira.token)
+    if not jira.is_managed_project(client.issue_project_key(key)):
+        logger.warning("jira failure comment: %s is not in a managed project; not posting", key)
+        return False
+    client.add_comment(
+        key,
+        markdown_to_adf(
+            f"[~accountid:{requester.account_id}] Sorry, this run failed before I could finish your "
+            "request. Mention me again in a new comment to retry."
+        ),
+    )
+    return True
 
 
 def _fail_in_flight_runs(reason: str = RUN_TERMINATED_REASON) -> None:
@@ -952,6 +989,16 @@ def build_app(source: Config | Callable[[], Config], *, model: Any | None = None
         except Exception as e:  # noqa: BLE001 — telemetry only; never break a finished run
             logger.warning("terminal reaction %r failed for %s: %s", content, url, e)
 
+    async def _jira_failure_comment(payload: dict[str, Any]) -> None:
+        """Best-effort failure comment for a Jira-triggered run, off the event loop; never raises."""
+        jira = config.jira
+        if not jira.enabled:
+            return
+        try:
+            await asyncio.to_thread(_post_jira_failure_comment, jira, payload)
+        except Exception as e:  # noqa: BLE001 — feedback only; never break a finished run
+            logger.warning("jira failure comment failed: %s", e)
+
     async def _run(
         payload: dict[str, Any],
         run: _Run,
@@ -1224,6 +1271,7 @@ def build_app(source: Config | Callable[[], Config], *, model: Any | None = None
                     requested_by=requested_by,
                 )
             await _terminal_reaction(payload, REACTION_FAILED)
+            await _jira_failure_comment(payload)
         finally:
             if receipt_watch is not None:
                 receipt_watch.cancel()

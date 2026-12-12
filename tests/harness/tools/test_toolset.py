@@ -142,3 +142,28 @@ def test_dm_runs_never_get_notify_team(channel):
 
 def test_subagents_never_get_notify_team():
     assert "notify_team" not in _tools(HOME_CFG, None)
+
+
+JIRA_CFG = {
+    "STRANDLY_JIRA_TOKEN": "jira-token",
+    "STRANDLY_JIRA_HOST": "example.atlassian.net",
+    "STRANDLY_JIRA_CLOUD_ID": "11111111-2222-3333-4444-555555555555",
+    "STRANDLY_JIRA_MANAGED_PROJECTS": '{"PAY": ["acme/pay"]}',
+}
+
+
+def test_use_jira_present_only_with_a_jira_token_and_site():
+    assert "use_jira" in _tools(JIRA_CFG, None)
+    assert "use_jira" not in _tools({k: v for k, v in JIRA_CFG.items() if k != "STRANDLY_JIRA_TOKEN"}, None)
+    assert "use_jira" not in _tools({**JIRA_CFG, "STRANDLY_JIRA_CLOUD_ID": "not-a-uuid"}, None)
+    assert "use_jira" not in _tools({}, None)
+
+
+def test_use_jira_honours_a_subagent_scope():
+    def scoped(allowed: frozenset[str]) -> set[str]:
+        return _names(
+            build_tools(Config(values=JIRA_CFG), RuntimeContext(), sandbox=None, spawn_depth=1, allowed_tools=allowed)
+        )
+
+    assert "use_jira" in scoped(frozenset({"use_jira"}))
+    assert "use_jira" not in scoped(frozenset({"read"}))

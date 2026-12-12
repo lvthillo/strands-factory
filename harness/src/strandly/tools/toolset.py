@@ -2,7 +2,8 @@
 
 The harness provides ``shell``, ``read``, ``write``, ``edit``, ``web_fetch`` and
 ``programmatic_tool_caller``. This module adds ``subagent`` (depth 0 only), ``use_github`` (a GitHub
-token), ``use_slack`` (a Slack token and a Slack-triggered run, or the enabled home channel),
+token), ``use_jira`` (a Jira token and site), ``use_slack`` (a Slack token and a Slack-triggered run,
+or the enabled home channel),
 ``schedule``, ``notify_team`` and ``set_session_title`` (depth 0, unscoped, when their backends are
 configured), and the MCP tool providers. ``allowed_tools`` narrows the set for a scoped subagent
 (``constants.SUBAGENT_SCOPABLE_TOOLS``); the read-only MCP lookups stay available.
@@ -62,6 +63,15 @@ def build_tools(
         from strandly.tools.github import make_use_github
 
         tools.append(make_use_github(config.github))
+
+    # Jira — only with a token and a valid site (ADR 0002). Every call is pinned to that site and
+    # confined to the managed projects inside the tool; the write cap counts in its DynamoDB table.
+    if config.jira_enabled and allowed("use_jira"):
+        from strandly.tools.jira import make_use_jira
+        from strandly.tools.jira_cap import dynamodb_factory
+
+        jira = config.jira
+        tools.append(make_use_jira(jira, dynamodb=dynamodb_factory(config) if jira.write_table else None))
 
     # Slack replies keep their existing DM gate. The explicit operator switch additionally
     # allows shared home notifications; neither a token nor a destination alone enables them.

@@ -32,7 +32,7 @@ from strandly.core.constants import (
     WEB_FETCH_MODEL,
 )
 from strandly.core.context import RuntimeContext
-from strandly.core.prompt.compose import compose
+from strandly.core.prompt.compose import JiraRun, compose
 from strandly.core.retries import TransientModelRetry
 from strandly.mcp_clients import warn_tool_less_clients
 from strandly.memory.long_term import build_memory_manager
@@ -123,6 +123,7 @@ def assemble_agent(
     from strandly.skills.goals import SkillGoals, builtin_goals
     from strandly.skills.loader import build_skills_plugin
     from strandly.tools.github import resolve_self_login
+    from strandly.tools.jira import resolve_jira_account
 
     if sandbox is None:
         sandbox = build_sandbox(config, ctx)
@@ -138,6 +139,14 @@ def assemble_agent(
         raise ValueError("Configured GitHub identity does not match the credential's user")
     if expected_login and config.github_token and not github_login:
         raise ValueError("Cannot verify configured GitHub identity against its credential")
+    # The same check for Jira: a token for another account would post as someone else.
+    jira = config.jira
+    if jira.enabled and jira.account_id:
+        jira_account = resolve_jira_account(jira)
+        if jira_account is None:
+            raise ValueError("Cannot verify configured Jira identity against its credential")
+        if jira_account != jira.account_id:
+            raise ValueError("Configured Jira identity does not match the credential's account")
 
     packs = tuple(item.strip() for item in (config.get("STRANDLY_SKILL_PACKS") or "").split(",") if item.strip())
     skill_root = skills_source_dir(Path(skill_loader.__file__).parent, packs)
@@ -203,6 +212,7 @@ def assemble_agent(
         tool_names.add(_MEMORY_TOOL_NAME)
     # The person talks to the top agent; a subagent's caller is that agent.
     person = ctx.person if spawn_depth == 0 else None
+    jira_run = _jira_run(config, ctx) if spawn_depth == 0 else None
     instructions = compose(
         system_prompt,
         tool_names,
@@ -214,6 +224,8 @@ def assemble_agent(
         slack_reply=ctx.slack_channel_id is not None,
         slack_home_channel=None if ctx.is_slack_dm else config.slack_home_channel,
         person=person.introduction() if person is not None else None,
+        jira_projects=jira.managed_projects if jira.enabled else None,
+        jira_run=jira_run,
     )
 
     # A mapping, so web_fetch can carry its summarizer model.
@@ -283,6 +295,29 @@ def assemble_agent(
         # This build started its own MCP clients and keeps every tool, so each should contribute.
         warn_tool_less_clients(tools, agent.tool_names)
     return agent
+
+
+def _jira_run(config: Config, ctx: RuntimeContext) -> JiraRun | None:
+    """The prompt's view of a Jira-triggered run: requester, work item, the project's repositories.
+
+    ``None`` unless Jira is on and the run came from the Jira ingress. The work item is named only
+    when ``jiraUrl`` is a browse URL on the configured site.
+    """
+    jira = config.jira
+    requester = ctx.jira_requester
+    if not jira.enabled or jira.site is None or requester is None:
+        return None
+    url = ctx.jira_url
+    key = jira.site.issue_key_from_url(url)
+    return JiraRun(
+        introduction=requester.introduction(),
+        account_id=requester.account_id,
+        display_name=requester.display_name,
+        github=requester.github,
+        issue_key=key,
+        url=jira.site.browse_url(key) if key else None,
+        repositories=jira.repositories_for(key.rsplit("-", 1)[0]) if key else (),
+    )
 
 
 # Request fields the harness maps ``effort`` onto, per provider.

@@ -47,6 +47,11 @@ GITHUB_URL_KEY = "githubUrl"
 # the counterpart of ``githubUrl``. The Jira ingress sets it with ``triggerSource`` ``jira:<accountId>``.
 JIRA_URL_KEY = "jiraUrl"
 JIRA_TRIGGER_PREFIX = "jira:"
+# The Jira ingress's author of the mention: account id (the same as the ``jira:`` trigger's) and
+# display name. With an enabled people-directory row for that account it also sends the person*
+# keys above; see :func:`jira_requester_of` for how far they are trusted.
+JIRA_ACCOUNT_ID_KEY = "jiraAccountId"
+JIRA_DISPLAY_NAME_KEY = "jiraDisplayName"
 # Stable account identity from the authenticated GitHub API mention item, not its login.
 GITHUB_USER_ID_KEY = "githubUserId"
 GITHUB_ISSUER_KEY = "githubIssuer"
@@ -76,6 +81,8 @@ _GITHUB_LOGIN_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,3
 _PERSON_ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
 # A Cognito ``sub`` (mirrors the dashboard API's ``_PORTAL_USER_RE``).
 _PORTAL_USER_RE = re.compile(r"^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$")
+# Mirrors ``strandly.ops.jira.ACCOUNT_ID_RE`` (an opaque Atlassian account id, never an email).
+_ATLASSIAN_ACCOUNT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9:_-]{0,127}$")
 _LINE_BREAKING = re.compile(r"[\s\x00-\x1f\x7f\u2028\u2029\u0085]+")
 _PERSON_FIELD_MAX = 80
 
@@ -167,6 +174,11 @@ def person_of(payload: Any) -> RunPerson | None:
     verified = isinstance(portal_user, str) and bool(_PORTAL_USER_RE.fullmatch(portal_user))
     if not verified and not is_direct_invoke_payload(payload):
         return None
+    return _payload_person(payload)
+
+
+def _payload_person(payload: dict[str, Any]) -> RunPerson | None:
+    """The validated ``person*`` fields of a payload whose source the caller already trusts."""
     person_id = payload.get(PERSON_ID_KEY)
     if not isinstance(person_id, str) or not _PERSON_ID_RE.match(person_id.strip()):
         return None
@@ -181,6 +193,65 @@ def person_of(payload: Any) -> RunPerson | None:
         _one_line(payload.get(PERSON_ROLE_KEY)),
         slack if _SLACK_USER_ID_RE.match(slack) else "",
     )
+
+
+@dataclass(frozen=True)
+class JiraRequester:
+    """Who started a ``jira:`` run: the mention's author and, when the ingress found one, the
+    enabled people-directory row linked to that Atlassian account.
+
+    Advisory only: it names the requester in the prompt and credits them on Linked pull requests
+    (``**Requested by:**``). It is never a memory actor or a schedule owner, so Jira runs stay on
+    team memory (:func:`person_of` ignores ``jira:`` payloads).
+    """
+
+    account_id: str
+    display_name: str = ""
+    person: RunPerson | None = None
+
+    @property
+    def github(self) -> str:
+        """The GitHub login of the requester's Person, or ``""``."""
+        return self.person.github if self.person is not None else ""
+
+    def introduction(self) -> str:
+        """One line: name, account id, and the Person's introduction when there is one."""
+        from strandly.ops.people import Person
+
+        who = f"{self.display_name or 'A Jira user'} (Jira account `{self.account_id}`)"
+        if self.person is None:
+            return who
+        row = Person(
+            self.person.person_id,
+            self.person.name,
+            self.person.role,
+            self.person.github,
+            self.person.slack_user_id,
+            atlassian_account_id=self.account_id,
+        )
+        return f"{who}, bound to this people-directory row: {row.introduction()}"
+
+
+def jira_requester_of(payload: Any) -> JiraRequester | None:
+    """The requester of a Jira-ingress run, or ``None`` for any other payload.
+
+    The account is the one in the ``jira:<accountId>`` trigger source; a payload whose
+    ``jiraAccountId`` names another account is inconsistent and yields ``None``. The ``person*``
+    keys are trusted here, and only here, because the Jira ingress resolves them itself from the
+    verified author (``find_by_atlassian``); every field is validated as in :func:`person_of`.
+    """
+    if not isinstance(payload, dict):
+        return None
+    source = payload.get(TRIGGER_SOURCE_KEY)
+    if not isinstance(source, str) or not source.strip().startswith(JIRA_TRIGGER_PREFIX):
+        return None
+    account = source.strip()[len(JIRA_TRIGGER_PREFIX):]
+    if not _ATLASSIAN_ACCOUNT_RE.match(account):
+        return None
+    claimed = payload.get(JIRA_ACCOUNT_ID_KEY)
+    if claimed is not None and (not isinstance(claimed, str) or claimed.strip() != account):
+        return None
+    return JiraRequester(account, _one_line(payload.get(JIRA_DISPLAY_NAME_KEY)), _payload_person(payload))
 
 
 @dataclass
@@ -271,6 +342,18 @@ class RuntimeContext:
     def person(self) -> RunPerson | None:
         """The bound person of a portal, CLI or ACP run (see :func:`person_of`)."""
         return person_of(self.event)
+
+    @property
+    def jira_requester(self) -> JiraRequester | None:
+        """The requester of a Jira-triggered run (see :func:`jira_requester_of`)."""
+        return jira_requester_of(self.event)
+
+    @property
+    def jira_url(self) -> str | None:
+        """The ``jiraUrl`` a Jira-ingress run carries, unvalidated (check it against the site)."""
+        event = self.event if isinstance(self.event, dict) else None
+        url = (event or {}).get(JIRA_URL_KEY)
+        return url.strip() if isinstance(url, str) and url.strip() else None
 
     @property
     def invocation_context(self) -> dict[str, Any] | None:
