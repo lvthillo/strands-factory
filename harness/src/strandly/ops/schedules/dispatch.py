@@ -14,11 +14,14 @@ import os
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from strandly.core.config import AWS_REGION, RUNTIME_ARN, Config
 from strandly.core.context import SLACK_CHANNEL_KEY, SLACK_THREAD_KEY
-from strandly.ops.schedules.model import Job
+from strandly.ops.schedules.model import Job, NotifyTarget
+
+if TYPE_CHECKING:
+    from strandly.core.config import JiraSettings
 
 logger = logging.getLogger(__name__)
 
@@ -60,13 +63,26 @@ def is_slack_dm(channel: str | None) -> bool:
     return (channel or "").startswith("D")
 
 
+def jira_notify_ok(target: NotifyTarget | None, jira: JiraSettings | None) -> bool:
+    """Whether ``target`` is a work item a job may report to: a browse URL on the configured Jira
+    site, in a Managed project. Checked when the job is set and again on every run, so a site or
+    project that leaves the profile stops the job's comments."""
+    from strandly.ops.jira import project_of
+
+    if target is None or target.kind != "jira" or jira is None or jira.site is None:
+        return False
+    key = jira.site.issue_key_from_url(target.url)
+    return key is not None and target.url == jira.site.browse_url(key) and jira.is_managed_project(project_of(key))
+
+
 def notify_context(job: Job, config: Config | None = None) -> dict[str, str]:
     """Payload keys for the job's notify target: a Slack target rides as the Slack ingress's
     channel/thread keys, which is what gives the run ``use_slack`` and its default thread.
 
     A scheduled run posts to Slack only in the enabled home channel (a job without a target goes
     to its root, a home-channel target to its thread). Any other stored Slack target, a DM
-    included, gives the run no Slack channel: it posts nowhere.
+    included, gives the run no Slack channel: it posts nowhere. A GitHub or Jira target needs no
+    payload keys: the run prompt tells the run where to comment (:meth:`NotifyTarget.instruction`).
     """
     target = job.notify
     home = config.slack_home_channel if config is not None else None
@@ -104,6 +120,9 @@ def launch(job: Job, config: Config, *, now: datetime, trigger_source: str) -> R
         # A home-channel result is a notification: a title plus details in its thread.
         prompt = job.with_changes(notify=None).run_prompt() + HOME_NOTIFY_INSTRUCTION
     elif job.notify is not None and job.notify.kind == "slack" and not notify:
+        prompt = job.with_changes(notify=None).run_prompt()
+    elif job.notify is not None and job.notify.kind == "jira" and not jira_notify_ok(job.notify, config.jira):
+        logger.warning("scheduled: job %r work item is not on the Jira site's managed projects; the run posts nowhere", job.id)
         prompt = job.with_changes(notify=None).run_prompt()
     try:
         resp: Any = runtime_client.launch_run(arn, region, session_id, prompt, extra)

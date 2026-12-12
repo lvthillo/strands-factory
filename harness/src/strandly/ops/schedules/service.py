@@ -57,6 +57,9 @@ logger = logging.getLogger(__name__)
 # The ``trigger_id`` prefix of a job's own scheduled run. It marks a pending job as waiting but
 # never confirms one: only a new authenticated requester mention does.
 SCHEDULED_TRIGGER_PREFIX = "scheduled:"
+# Actor namespaces whose requests come from a mention anyone able to comment can write: their
+# creates and execution-affecting edits stay paused until a NEW mention from the same person.
+CONFIRMED_NAMESPACES = ("github", "jira")
 ENV_TABLE = "STRANDLY_SCHEDULES_TABLE"
 ENV_GROUP = "STRANDLY_SCHEDULES_GROUP"
 ENV_TARGET_ARN = "STRANDLY_SCHEDULES_TARGET_ARN"
@@ -72,6 +75,12 @@ _SLACK_CHANNEL_RE = re.compile(r"^[CDG][A-Z0-9]{2,}$")
 _SLACK_TS_RE = re.compile(r"^\d+\.\d+$")
 _GITHUB_URL_RE = re.compile(
     r"^https://github\.com/[\w.-]+/[\w.-]+/(issues|pull|discussions)/\d+$"
+)
+# A work item's browse URL on a Jira Cloud site; each run checks the site and project again
+# (:func:`dispatch.jira_notify_ok`).
+_JIRA_URL_RE = re.compile(
+    r"^https://[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.(?:atlassian\.net|jira\.com)"
+    r"/browse/[A-Z][A-Z0-9_]{1,29}-[1-9][0-9]{0,9}$"
 )
 _MAX_NAME = 200
 # A once job whose time passed this long ago without a schedule is settled by reconcile.
@@ -130,7 +139,7 @@ class Limits:
 
 # The agent surface's ``system`` namespace is the team actor of a scheduled run (``tools/schedule.py``).
 LIMITS: dict[str, Limits] = {
-    SURFACE_AGENT: Limits(8000, ("slack", "portal", "person", "github", "github-actions", "system"), 900),
+    SURFACE_AGENT: Limits(8000, ("slack", "portal", "person", "github", "github-actions", "jira", "system"), 900),
     SURFACE_DASHBOARD: Limits(20000, ("portal", "person", "iam")),
     SURFACE_SYSTEM: Limits(20000, ("system",)),
 }
@@ -223,7 +232,8 @@ def limits_for(actor: Actor) -> Limits:
 
 
 def notify_target(value: NotifyTarget | Mapping[str, Any] | None) -> NotifyTarget | None:
-    """Parse and check a notify target (a Slack channel/thread or a GitHub issue/PR/discussion).
+    """Parse and check a notify target (a Slack channel/thread, a GitHub issue/PR/discussion or
+    a Jira work item's browse URL).
 
     A Slack DM is refused: a scheduled job never posts to one.
     """
@@ -244,7 +254,11 @@ def notify_target(value: NotifyTarget | Mapping[str, Any] | None) -> NotifyTarge
         if not _GITHUB_URL_RE.match(target.url or ""):
             raise ValidationError(f"bad GitHub issue/PR/discussion URL {target.url!r}")
         return NotifyTarget("github", url=target.url)
-    raise ValidationError(f"notify kind must be slack or github, not {target.kind!r}")
+    if target.kind == "jira":
+        if not _JIRA_URL_RE.match(target.url or ""):
+            raise ValidationError(f"bad Jira work item URL {target.url!r}")
+        return NotifyTarget("jira", url=target.url)
+    raise ValidationError(f"notify kind must be slack, github or jira, not {target.kind!r}")
 
 
 SLACK_DM_REFUSED = (
@@ -520,13 +534,13 @@ class ScheduleService:
             raise ForbiddenError("A verified requester mention with triggerId is required")
 
     def _check_confirmation(self, job: Job, actor: Actor, trigger_id: str | None) -> None:
-        if actor.namespace == "github":
+        if actor.namespace in CONFIRMED_NAMESPACES:
             self._require_trigger(trigger_id)
         if not job.pending_trigger:
             return
         self._require_trigger(trigger_id)
         if (
-            actor.namespace != "github"
+            actor.namespace not in CONFIRMED_NAMESPACES
             or not job.created_by.same_as(actor)
             or trigger_id == job.pending_trigger
             or str(trigger_id).startswith(SCHEDULED_TRIGGER_PREFIX)
@@ -587,7 +601,7 @@ class ScheduleService:
         now = self._clock()
         job = self._job_from_spec(spec, actor, now, slack_from=slack_from)
         job = job.with_changes(origin=dict(origin) if origin else None)
-        if actor.namespace == "github":
+        if actor.namespace in CONFIRMED_NAMESPACES:
             self._require_trigger(trigger_id)
             job = job.with_changes(status=STATUS_PAUSED, pending_trigger=trigger_id)
         rev = self.store.latest_rev(job.id) + 1
@@ -649,10 +663,10 @@ class ScheduleService:
         slack_from: NotifyTarget | None = None,
     ) -> Job:
         new, new_start, moved = self._prepare_update(job, changes, slack_from=slack_from)
-        # Execution-affecting edits from GitHub must be confirmed by another mention.
-        # Non-sensitive edits preserve any existing pending marker, never clear it.
+        # Execution-affecting edits from a GitHub or Jira mention must be confirmed by another
+        # mention. Non-sensitive edits preserve any existing pending marker, never clear it.
         sensitive = set(changes) - {"name"}
-        if sensitive and (actor.namespace == "github" or job.pending_trigger):
+        if sensitive and (actor.namespace in CONFIRMED_NAMESPACES or job.pending_trigger):
             self._require_trigger(trigger_id)
             if not job.created_by.same_as(actor):
                 raise ForbiddenError("Only the requester may change a pending job")
@@ -743,7 +757,7 @@ class ScheduleService:
         job = self.get(job_id)
         self._check_can_modify(job, actor)
         self._check_version(job, expected_version)
-        if actor.namespace == "github" and expires_at and expires_at != job.expires_at:
+        if actor.namespace in CONFIRMED_NAMESPACES and expires_at and expires_at != job.expires_at:
             return self._update(
                 job, {"expires_at": expires_at}, actor, expected_version, "update",
                 trigger_id=trigger_id,
@@ -847,7 +861,7 @@ class ScheduleService:
         original = next((r for r in revisions if r.action == "create"), None)
         if original is not None:
             restored = restored.with_changes(created_at=original.at)
-        if actor.namespace == "github":
+        if actor.namespace in CONFIRMED_NAMESPACES:
             self._require_trigger(trigger_id)
             restored = restored.with_changes(status=STATUS_PAUSED, pending_trigger=trigger_id)
         revision = self._revision(restored, "revert", actor, now)

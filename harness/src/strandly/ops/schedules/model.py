@@ -29,8 +29,9 @@ SURFACES = (SURFACE_AGENT, SURFACE_DASHBOARD, SURFACE_SYSTEM)
 
 # Actor ids are namespaced by where the identity comes from: ``slack:U123``, ``portal:alice``,
 # ``person:example-maintainer`` (a people-directory row, advisory), ``github:octocat``,
-# ``github-actions:<repository id>``, ``system:seed``, ``iam:direct-invoke``.
-ACTOR_NAMESPACES = ("slack", "portal", "person", "github", "github-actions", "system", "iam")
+# ``github-actions:<repository id>``, ``jira:<Atlassian account id>``, ``system:seed``,
+# ``iam:direct-invoke``.
+ACTOR_NAMESPACES = ("slack", "portal", "person", "github", "github-actions", "jira", "system", "iam")
 # Every job belongs to the team. ``created_by``/``updated_by`` and the revisions record who asked,
 # for audit only; nothing authorizes on them. A scheduled run acts as this team actor.
 TEAM_ACTOR_ID = "system:team"
@@ -115,9 +116,10 @@ class Actor:
 
 @dataclass(frozen=True)
 class NotifyTarget:
-    """Where a run posts its result: a Slack channel (optionally a thread) or a GitHub thread."""
+    """Where a run posts its result: a Slack channel (optionally a thread), a GitHub thread or a
+    Jira work item (its browse URL)."""
 
-    kind: str  # "slack" | "github"
+    kind: str  # "slack" | "github" | "jira"
     channel: str | None = None
     thread_ts: str | None = None
     url: str | None = None
@@ -128,6 +130,8 @@ class NotifyTarget:
             if self.thread_ts:
                 where += f" (thread {self.thread_ts})"
             return f"When you are done, post your result to {where} using use_slack."
+        if self.kind == "jira":
+            return f"When you are done, post your result as one comment on the work item {self.url} using use_jira."
         return f"When you are done, post your result as a comment on {self.url} using use_github."
 
     def to_item(self) -> dict[str, str]:

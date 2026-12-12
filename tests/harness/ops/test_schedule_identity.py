@@ -18,3 +18,11 @@ def test_legacy_actor_round_trip_does_not_invent_issuer():
     item = {"actor": "portal:alice@example.com", "surface": "dashboard"}
     assert Actor.from_item(item).to_item() == item
     assert Actor.from_item(item).issuer == ""
+
+
+def test_a_jira_actor_is_the_account_on_its_site():
+    # Account ids may contain ``:``; the namespace is still ``jira`` and the site is the issuer.
+    actor = Actor("jira:712020:2c5f8e2a-aaaa", "agent", "https://example.atlassian.net")
+    assert actor.namespace == "jira"
+    assert Actor.from_item(actor.to_item()) == actor
+    assert not actor.same_identity(Actor(actor.actor, "agent", "https://other.atlassian.net"))

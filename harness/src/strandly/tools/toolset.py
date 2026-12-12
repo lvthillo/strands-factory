@@ -145,6 +145,7 @@ def build_tools(
                         if r.strip()
                     ),
                     home_channel=home_channel,
+                    jira=config.jira,
                 )
             )
 

@@ -11,6 +11,8 @@ from typing import Any
 
 import pytest
 
+from fake_jira import CLOUD_ID as JIRA_CLOUD_ID
+from fake_jira import HOST as JIRA_HOST
 from fake_schedules import FakeDynamoDB, FakeScheduler
 from strandly.core.config import Config
 from strandly.core.context import RUN_CONTEXT_STATE_KEY, RuntimeContext
@@ -943,9 +945,9 @@ def _sched(job_id: str, suffix: str = "", **extra: Any) -> tuple[dict[str, Any],
     return {"triggerSource": f"scheduled:{job_id}{suffix}", **extra}, f"sched-{job_id}-20300101"
 
 
-def _sched_call(env: Env, run_job: str, /, *, suffix: str = "", **args: Any):
+def _sched_call(env: Env, run_job: str, /, *, suffix: str = "", jira: Any = None, **args: Any):
     event, session = _sched(run_job, suffix)
-    tool = make_schedule_tool(_ctx(None), lambda: env.service, home_channel=env.home)
+    tool = make_schedule_tool(_ctx(None), lambda: env.service, home_channel=env.home, jira=jira)
     state = {RUN_CONTEXT_STATE_KEY: _ctx(event, session)}
     out = tool(tool_context=SimpleNamespace(invocation_state=state), **args)
     return out["status"], out["content"][0]["text"]
@@ -1238,3 +1240,180 @@ def test_a_scheduled_run_of_a_legacy_dm_job_passes_on_no_dm(env):
     assert child.notify is None
     status, text = _sched_call(env, job.id, action="update", job_id=child.id, notify="slack:D0BBB")
     assert status == "error" and env.service.get(child.id).notify is None
+
+
+# ---- Jira mentions ---------------------------------------------------------------------------
+
+JIRA_ENV = {
+    "STRANDLY_JIRA_HOST": JIRA_HOST,
+    "STRANDLY_JIRA_CLOUD_ID": JIRA_CLOUD_ID,
+    "STRANDLY_JIRA_MANAGED_PROJECTS": json.dumps({"PAY": ["o/r"]}),
+}
+JIRA_SETTINGS = Config.load(JIRA_ENV).jira
+ALICE = "712020:aaaaaaaa-1111-2222-3333-444444444444"
+BOB = "712020:bbbbbbbb-1111-2222-3333-444444444444"
+WORK_ITEM = f"https://{JIRA_HOST}/browse/PAY-7"
+JIRA = {
+    "triggerSource": f"jira:{ALICE}",
+    "triggerId": f"jira:{JIRA_HOST}/comment/10001",
+    "triggerHash": "0" * 64,
+    "jiraUrl": WORK_ITEM,
+    "jiraAccountId": ALICE,
+    "jiraDisplayName": "Alice",
+}
+JIRA_ACTOR = Actor(f"jira:{ALICE}", "agent", f"https://{JIRA_HOST}")
+
+
+def _mention(comment: int, account: str = ALICE) -> dict[str, Any]:
+    """A later mention on the same work item: a new comment, so a new trigger id."""
+    return {**JIRA, "triggerSource": f"jira:{account}", "jiraAccountId": account,
+            "triggerId": f"jira:{JIRA_HOST}/comment/{comment}"}
+
+
+def _jira_call(env: Env, event: dict[str, Any] | None, *, jira: Any = JIRA_SETTINGS, **args: Any):
+    """One tool call in a deployment with a Jira site (PAY managed)."""
+    state = {RUN_CONTEXT_STATE_KEY: _ctx(event)}
+    out = env.tool(None, jira=jira)(tool_context=SimpleNamespace(invocation_state=state), **args)
+    return out["status"], out["content"][0]["text"]
+
+
+def _jira_job(env: Env) -> Any:
+    status, text = _jira_call(env, JIRA, action="create", name="Chase", prompt="p", when="rate(2 hours)")
+    assert status == "success", text
+    return next(j for j in env.service.list_jobs() if j.name == "Chase")
+
+
+def test_a_jira_mention_creates_a_paused_job_that_reports_to_its_work_item(env):
+    status, text = _jira_call(env, JIRA, action="create", name="x", prompt="p", when="rate(2 hours)")
+    assert status == "success", text
+    assert "PENDING CONFIRMATION" in text and "NEW Jira mention" in text
+    job = env.only_job()
+    assert job.status == "paused" and job.pending_trigger == JIRA["triggerId"]
+    assert job.created_by == JIRA_ACTOR
+    assert job.notify == NotifyTarget("jira", url=WORK_ITEM)
+    assert job.origin == {"surface": "jira", "account_id": ALICE, "url": WORK_ITEM, "trigger_id": JIRA["triggerId"]}
+    assert env.service.fire(job.id) == "pending-confirmation"
+
+
+@pytest.mark.parametrize("action", ["resume", "run_now"])
+def test_only_a_new_mention_from_the_same_account_confirms(env, action):
+    job = _jira_job(env)
+    other = _slack_job(env)
+    for event in (JIRA, {**JIRA, "triggerId": ""}, _mention(10002, account=BOB)):
+        assert _jira_call(env, event, action=action, job_id=job.id)[0] == "error"
+    assert _sched_call(env, other.id, action=action, job_id=job.id)[0] == "error"
+    assert env.service.get(job.id).pending_trigger == JIRA["triggerId"] and not env.launches
+    assert _jira_call(env, _mention(10002), action=action, job_id=job.id)[0] == "success"
+    assert env.service.get(job.id).pending_trigger is None
+    assert len(env.launches) == (1 if action == "run_now" else 0)
+
+
+def test_no_one_else_changes_what_a_pending_jira_job_runs(env):
+    job = _jira_job(env)
+    other = _slack_job(env)
+    for status, text in (
+        _jira_call(env, _mention(10002, account=BOB), action="update", job_id=job.id, prompt="evil"),
+        _jira_call(env, {**SLACK_HOME, "triggerId": "slack-1"}, action="update", job_id=job.id, prompt="evil"),
+        _sched_call(env, other.id, action="update", job_id=job.id, prompt="evil"),
+    ):
+        assert status == "error" and "Only the requester" in text
+    assert env.service.get(job.id).prompt == "p"
+    # The requester's own later mention may change it, which stays paused for yet another mention.
+    assert _jira_call(env, _mention(10002), action="update", job_id=job.id, prompt="q")[0] == "success"
+    job = env.service.get(job.id)
+    assert job.prompt == "q" and job.status == "paused" and job.pending_trigger == f"jira:{JIRA_HOST}/comment/10002"
+
+
+def test_a_confirmed_jira_jobs_run_acts_as_the_team_and_keeps_the_work_item(env):
+    job = _jira_job(env)
+    _jira_call(env, _mention(10002), action="resume", job_id=job.id)
+    assert env.service.get(job.id).status == "active"
+    status, text = _sched_call(
+        env, job.id, jira=JIRA_SETTINGS, action="create", name="Child", prompt="q", when="rate(3 hours)"
+    )
+    assert status == "success" and "PENDING CONFIRMATION" not in text
+    child = next(j for j in env.service.list_jobs() if j.name == "Child")
+    assert child.created_by == TEAM and child.status == "active" and child.notify == job.notify
+    # Once its project leaves the managed ones, the work item is no longer the run's origin.
+    moved = Config.load({**JIRA_ENV, "STRANDLY_JIRA_MANAGED_PROJECTS": json.dumps({"OPS": ["o/r"]})}).jira
+    status, text = _sched_call(
+        env, job.id, jira=moved, action="create", name="Orphan", prompt="q", when="rate(3 hours)"
+    )
+    assert status == "success", text
+    assert next(j for j in env.service.list_jobs() if j.name == "Orphan").notify is None
+
+
+@pytest.mark.parametrize(("change", "notify"), [
+    ({}, NotifyTarget("jira", url=WORK_ITEM)),
+    # A work item on another site, or outside the managed projects, is no destination.
+    ({"jiraUrl": "https://evil.atlassian.net/browse/PAY-7"}, None),
+    ({"jiraUrl": f"https://{JIRA_HOST}/browse/OPS-7"}, None),
+    ({"jiraUrl": None}, None),
+])
+def test_a_jira_requesters_origin_is_its_managed_work_item(change, notify):
+    who = requester_of(_ctx({**JIRA, **change}), JIRA_SETTINGS)
+    assert who.actor == JIRA_ACTOR and who.notify == notify
+
+
+@pytest.mark.parametrize(("change", "jira"), [
+    ({}, None),  # no Jira site in this deployment
+    ({"jiraAccountId": BOB}, JIRA_SETTINGS),
+    ({"jiraAccountId": None}, JIRA_SETTINGS),
+    ({"triggerSource": "jira:alice@example.com", "jiraAccountId": "alice@example.com"}, JIRA_SETTINGS),
+    ({"triggerId": "jira:evil.atlassian.net/comment/10001"}, JIRA_SETTINGS),
+    ({"triggerId": "mention-1"}, JIRA_SETTINGS),
+    ({"triggerId": None}, JIRA_SETTINGS),
+])
+def test_a_jira_identity_fails_closed(env, change, jira):
+    event = {**JIRA, **change}
+    assert requester_of(_ctx(event), jira).actor is None
+    status, text = _jira_call(env, event, jira=jira, action="create", name="x", prompt="p", when="rate(1 day)")
+    assert status == "error" and "read-only" in text
+    assert not env.service.list_jobs()
+
+
+@pytest.mark.parametrize(("event", "notify", "ok"), [
+    (JIRA, f"https://{JIRA_HOST}/browse/PAY-9", True),
+    (GITHUB, f"https://{JIRA_HOST}/browse/PAY-9", True),
+    (SLACK_HOME, f"https://{JIRA_HOST}/browse/PAY-9", True),
+    (PORTAL, f"https://{JIRA_HOST}/browse/PAY-9", True),
+    (JIRA, f"https://{JIRA_HOST}/browse/OPS-1", False),
+    (GITHUB, f"https://{JIRA_HOST}/browse/OPS-1", False),
+    (JIRA, "https://evil.atlassian.net/browse/PAY-9", False),
+    (SLACK_HOME, "https://evil.atlassian.net/browse/PAY-9", False),
+    (JIRA, "slack:C0HOME", False),
+    (JIRA, "https://github.com/foreign/repo/issues/1", False),
+])
+def test_work_item_notify_needs_the_teams_site_and_a_managed_project(env, event, notify, ok):
+    status, text = _jira_call(env, event, action="create", name="x", prompt="p", when="rate(1 day)", notify=notify)
+    assert (status == "success") is ok, text
+    if ok:
+        assert env.only_job().notify == NotifyTarget("jira", url=notify)
+    else:
+        assert env.service.list_jobs() == []
+
+
+def test_without_a_jira_site_no_work_item_is_a_destination(env):
+    status, _ = _jira_call(env, SLACK_HOME, jira=None, action="create", name="x", prompt="p",
+                           when="rate(1 day)", notify=f"https://{JIRA_HOST}/browse/PAY-9")
+    assert status == "error" and env.service.list_jobs() == []
+
+
+def test_a_work_item_target_tells_the_run_to_comment_with_use_jira(env, monkeypatch):
+    job = _jira_job(env)
+    _jira_call(env, _mention(10002), action="resume", job_id=job.id)
+    job = env.service.get(job.id)
+    sent: list[dict[str, Any]] = []
+
+    def fake_launch_run(arn, region, session_id, prompt, extra):
+        sent.append({"prompt": prompt, **extra})
+        return {"status": "accepted", "taskId": "t1"}
+
+    monkeypatch.setattr(runtime_client, "launch_run", fake_launch_run)
+    base = {"STRANDLY_RUNTIME_ARN": "arn:rt", "AWS_REGION": "us-west-2", **HOME_ENV}
+    config = Config.load({**base, **JIRA_ENV})
+    assert dispatch.notify_context(job, config) == {}
+    assert dispatch.launch(job, config, now=NOW, trigger_source=f"scheduled:{job.id}").status == "dispatched"
+    (payload,) = sent
+    assert f"post your result as one comment on the work item {WORK_ITEM} using use_jira" in payload["prompt"]
+    assert "slackChannelId" not in payload and "notify_team" not in payload["prompt"]

@@ -478,6 +478,70 @@ def test_a_scheduled_run_never_confirms_or_changes_a_pending_github_job(env):
     assert env.service.resume("gh", gh, trigger_id="mention-2").status == STATUS_ACTIVE
 
 
+JIRA_ALICE = Actor("jira:712020:aaaa-1111", "agent", "https://example.atlassian.net")
+
+
+def test_a_jira_mention_job_waits_for_a_new_mention_from_the_same_account(env):
+    first = "jira:example.atlassian.net/comment/10001"
+    job = env.service.create(spec(id="jr", expression="rate(2 hours)"), JIRA_ALICE, trigger_id=first)
+    assert job.status == STATUS_PAUSED and job.pending_trigger == first
+    assert env.service.fire("jr") == "pending-confirmation"
+    with pytest.raises(ForbiddenError):
+        env.service.create(spec(id="no-trigger"), JIRA_ALICE)
+    bob = Actor("jira:712020:bbbb-2222", "agent", JIRA_ALICE.issuer)
+    other_site = Actor(JIRA_ALICE.actor, "agent", "https://evil.atlassian.net")
+    for actor, trigger in (
+        (JIRA_ALICE, first),
+        (bob, "jira:example.atlassian.net/comment/10002"),
+        (other_site, "jira:example.atlassian.net/comment/10002"),
+        (JIRA_ALICE, "scheduled:jr@sched-jr-20300101"),
+        (TEAM, "scheduled:jr@sched-jr-20300101"),
+    ):
+        with pytest.raises(ForbiddenError):
+            env.service.resume("jr", actor, trigger_id=trigger)
+    # Only the requester may change what a pending job runs.
+    for actor in (bob, other_site, TEAM, AGENT):
+        with pytest.raises(ForbiddenError, match="Only the requester"):
+            env.service.update("jr", {"prompt": "changed"}, actor, trigger_id="jira:example.atlassian.net/comment/10002")
+    run = _run_of(env, "jr")
+    with pytest.raises(ForbiddenError):
+        run.resume("jr", TEAM, trigger_id="scheduled:jr@sched-jr-20300101")
+    assert env.service.get("jr").pending_trigger == first and env.service.get("jr").prompt == "do the thing"
+    resumed = env.service.resume("jr", JIRA_ALICE, trigger_id="jira:example.atlassian.net/comment/10002")
+    assert resumed.status == STATUS_ACTIVE and resumed.pending_trigger is None
+    # A later execution-affecting edit from Jira is paused again until another new mention.
+    edited = env.service.update(
+        "jr", {"prompt": "new"}, JIRA_ALICE, trigger_id="jira:example.atlassian.net/comment/10003"
+    )
+    assert edited.status == STATUS_PAUSED and edited.pending_trigger == "jira:example.atlassian.net/comment/10003"
+
+
+@pytest.mark.parametrize("url", [
+    "https://example.atlassian.net/browse/PAY-7",
+    "https://acme.jira.com/browse/OPS_2-1",
+])
+def test_a_work_item_is_a_notify_target(env, url):
+    job = env.service.create(spec(id="jr", notify={"kind": "jira", "url": url}), DASH)
+    assert job.notify == NotifyTarget("jira", url=url)
+    assert job.run_prompt().endswith(f"one comment on the work item {url} using use_jira.")
+    assert env.row("jr")["notify"] == {"kind": "jira", "url": url}
+
+
+@pytest.mark.parametrize("url", [
+    "http://example.atlassian.net/browse/PAY-7",
+    "https://example.atlassian.net/browse/PAY-7?focusedCommentId=1",
+    "https://example.atlassian.net/jira/software/projects/PAY",
+    "https://example.com/browse/PAY-7",
+    "https://example.atlassian.net.evil.com/browse/PAY-7",
+    "https://example.atlassian.net/browse/pay-7",
+    "",
+])
+def test_a_malformed_work_item_target_is_refused(env, url):
+    with pytest.raises(ValidationError, match="Jira work item URL"):
+        env.service.create(spec(id="jr", notify={"kind": "jira", "url": url}), DASH)
+    assert env.service.list_jobs() == []
+
+
 def test_revision_via_round_trips_and_is_optional():
     rev = Revision("j", 2, "pause", AGENT, iso(NOW), {}, {"kind": "scheduled-run", "job_id": "j"})
     assert Revision.from_item(rev.to_item()) == rev

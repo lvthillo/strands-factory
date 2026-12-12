@@ -154,6 +154,27 @@ def test_launch_keeps_the_jobs_own_notify_target(launches):
     assert launches.calls[0]["prompt"] == job.run_prompt()
 
 
+@pytest.mark.parametrize(("jira_env", "posts"), [
+    ({"STRANDLY_JIRA_MANAGED_PROJECTS": '{"PAY": ["o/r"]}'}, True),
+    # The project left the managed ones, or the site changed, or Jira is off: it posts nowhere.
+    ({"STRANDLY_JIRA_MANAGED_PROJECTS": '{"OPS": ["o/r"]}'}, False),
+    ({"STRANDLY_JIRA_MANAGED_PROJECTS": '{"PAY": ["o/r"]}', "STRANDLY_JIRA_HOST": "other.atlassian.net"}, False),
+    ({}, False),
+])
+def test_launch_tells_a_run_to_comment_on_its_managed_work_item(launches, jira_env, posts):
+    from dataclasses import replace
+
+    url = "https://example.atlassian.net/browse/PAY-7"
+    job = replace(_job(), notify=NotifyTarget("jira", url=url))
+    site = {"STRANDLY_JIRA_HOST": "example.atlassian.net", "STRANDLY_JIRA_CLOUD_ID": "11111111-2222-3333-4444-555555555555"}
+    config = Config.load({"STRANDLY_RUNTIME_ARN": ARN, "AWS_REGION": "us-west-2", **(site if jira_env else {}), **jira_env})
+    dispatch.launch(job, config, now=NOW, trigger_source="x")
+    (call,) = launches.calls
+    assert call["prompt"] == (job if posts else replace(job, notify=None)).run_prompt()
+    assert ("one comment on the work item " + url + " using use_jira" in call["prompt"]) is posts
+    assert "slackChannelId" not in call
+
+
 def test_launch_without_a_home_channel_adds_no_notify_line(launches):
     dispatch.launch(_job(), _config(), now=NOW, trigger_source="x")
     assert launches.calls[0]["prompt"] == _job().run_prompt()
