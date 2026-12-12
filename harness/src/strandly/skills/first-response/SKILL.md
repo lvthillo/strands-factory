@@ -6,7 +6,7 @@ description: >
   inspect-then-reproduce protocol with P0–P3 urgency for confirmed bugs. TRIGGER when handling an
   incoming bug report or issue ("triage this issue", "is this a dup", "first response"). SKIP for
   changes already scoped, and for standalone verification that posts a comment (→ bug-verify).
-allowed-tools: shell read write edit use_github subagent
+allowed-tools: shell read write edit use_github use_jira subagent
 ---
 
 # First Response
@@ -17,6 +17,11 @@ toolset — it reproduces in the sandbox and searches GitHub) with the issue lin
 or run the role (`skills/first-response/assets/roles/first-responder.md`) yourself for a small issue. Bug reports follow
 `skills/bug-verify/references/protocol.md`; when the ask is to *post* a verification comment,
 use `bug-verify` instead — this skill drafts and doesn't post.
+
+**Jira work item as the subject.** The issue is a work item: read it, *all* its comments, and its
+linked items via `use_jira`; search its project for duplicates with JQL. A mention on the work item
+is the ask to respond, so post the draft as one comment on the work item (follow the `jira` skill);
+labels only from the project's existing set. `target_url` is the browse URL; omit `repo`/`number`.
 
 You get back: a ticket (summary, likelihood, repro verdict + output, suspected area, priority for
 confirmed bugs, duplicates, recommended labels), a disposition, and a draft comment.

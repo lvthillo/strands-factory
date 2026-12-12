@@ -7,6 +7,6 @@
 - Before any comment posted, the orchestrator re-ran the deciding script itself, it matched the
   oracle, and it exercises the suspected area; an *Insufficient information* comment asks only for
   things genuinely absent.
-- At most one comment, only in the protocol's two cases, fence language matching the SDK. Labels
+- At most one comment (issue or Jira work item), only in the protocol's two cases, fence language matching the SDK. Labels
   recommended, never applied; no source changes, branch, PR, closure, or assignment.
 - AWS resources, if any, followed the e2e-test boundary and were cleaned up (or ids listed).

@@ -5,7 +5,7 @@ description: >
   approach is right — BEFORE investing in implementation. TRIGGER on "should we do this", "is this
   our concern", "is this the right approach", "triage this", or a high-level go/no-go. SKIP when
   the decision to proceed is already made. Verdict: accept / defer / redirect / reject / escalate.
-allowed-tools: shell read write edit use_github subagent
+allowed-tools: shell read write edit use_github use_jira subagent
 ---
 
 # Triage
@@ -17,6 +17,11 @@ not a fan-out — one pass, default model.
 
 The verdict gates what follows: `defer` / `redirect` / `reject` means stop and say so, not build
 anyway. Always give the alternative when the verdict isn't `accept`.
+
+**Jira work item as the subject.** Read the work item, *all* its comments, and its linked items via
+`use_jira`, and search the project for duplicates with JQL (`text ~ "<key terms>"`) before judging.
+Deliver the verdict as one comment on the work item (follow the `jira` skill); `target_url` is its
+browse URL, `repo`/`number` omitted.
 
 End with one `work-product` block (`skills/_shared/work-product-emit.md`, `kind: "triage"`):
 

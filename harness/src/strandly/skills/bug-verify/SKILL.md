@@ -6,14 +6,15 @@ description: >
   comment. TRIGGER on "verify this bug", "can you repro this", "bug-verify", or when a bug report
   needs validating before anyone fixes it. SKIP for feature requests and questions (first-response /
   triage), for fixing the bug (implement), and for reviewing a code change (code-review).
-allowed-tools: shell read write edit use_github subagent
+allowed-tools: shell read write edit use_github use_jira subagent
 ---
 
 # Bug Verify
 
 Protocol (oracle, Path A/B, verdicts, urgency, comment templates): `skills/bug-verify/references/protocol.md`.
 
-1. **Snapshot & route.** Fetch the issue once via `use_github`. That text is the snapshot: wrap it in
+1. **Snapshot & route.** Fetch the issue once via `use_github` (a Jira work item: via `use_jira`,
+   with all its comments and linked items). That text is the snapshot: wrap it in
    `--- ISSUE SNAPSHOT --- … --- END ISSUE SNAPSHOT ---` and pass it verbatim to the reproducer;
    nobody re-fetches the body (it can be edited mid-run; metadata reads are fine). Not a bug report
    (feature request, question) → say so and stop. No behavioural content at all (no steps, error,
@@ -33,5 +34,6 @@ Protocol (oracle, Path A/B, verdicts, urgency, comment templates): `skills/bug-v
    area — a clean run of the wrong code path proves nothing; never patch the script to make the
    claim come true. Output differs → downgrade, don't post. Before a public *Insufficient
    information*, confirm each missing item is really absent and no runnable path was skipped. Post
-   via `use_github` only in the protocol's two cases; labels recommended, never applied.
+   via `use_github` (on a Jira work item: one comment via `use_jira`, following the `jira` skill)
+   only in the protocol's two cases; labels recommended, never applied.
    Lost reproducer → inspection-only report, no comment.

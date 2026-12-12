@@ -69,6 +69,7 @@ SUBAGENT_SCOPABLE_TOOLS = frozenset(
         "programmatic_tool_caller",
         "use_github",
         "use_slack",
+        "use_jira",
         "subagent",
     }
 )

@@ -6,7 +6,7 @@ description: >
   to "implement", "build", "add", "fix", or "code" a feature/bugfix, or when handed an issue to turn
   into a PR. SKIP for pure reviews (code-review), cross-language ports (port), and trivial one-line
   edits where a review pass is overhead.
-allowed-tools: shell read write edit use_github subagent
+allowed-tools: shell read write edit use_github use_jira subagent
 ---
 
 # Implement
@@ -38,3 +38,13 @@ contract: your context is biased by having written the code, so you don't approv
 7. **PR.** Push, open the PR (`Fixes #N`), fill the repo's PR template. Body: what changed and why,
    gate output, review findings fixed / disputed / open. Confirm before pushing to a repo you don't
    own.
+
+**Jira work item as the subject.** Step 1 reads the work item, *all* its comments, and its linked
+items via `use_jira`. Repository: the project's only Managed repository; else choose from the work
+item (description, components, a repository named or linked); still ambiguous → ask in the reply,
+don't guess; a linked repository that isn't Managed → refuse. Each Linked PR: branch
+`<KEY>-<slug>` (e.g. `PAY-123-fix-rounding`), title `<KEY>: <summary>`, the work item's browse URL in
+the body, and first body line `**Requested by:** @<githubLogin> — <the ask>` when the requester has a
+GitHub login, else `**Requested by:** <Jira display name> via <KEY> (<browse URL>) — <the ask>`. Work
+spanning repositories → one Linked PR per repository. Finish with one comment on the work item
+linking the PR(s) (follow the `jira` skill).
